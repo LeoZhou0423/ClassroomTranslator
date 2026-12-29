@@ -2,20 +2,37 @@ name: Build macOS App
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main, master, codex/macos-native-reliability ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 25
     
     steps:
     - name: Checkout
       uses: actions/checkout@v4
       
+    - name: Fetch pinned native classifier
+      uses: actions/checkout@v4
+      with:
+        ref: df0c9a02e86caabbc7730660226880c6507b9cc3
+        path: .native-model
+        sparse-checkout: ClassroomTranslator/Resources/AccentECAPA.mlpackage
+    - name: Stage native model
+      run: |
+        if ! test -d ClassroomTranslator/Resources/AccentECAPA.mlpackage; then
+          cp -R .native-model/ClassroomTranslator/Resources/AccentECAPA.mlpackage ClassroomTranslator/Resources/
+        fi
     - name: Select Xcode 16.4
-      run: sudo xcode-select -s /Applications/Xcode_16.4.app
+      run: |
+        if test -d /Applications/Xcode_16.4.app; then sudo xcode-select -s /Applications/Xcode_16.4.app; fi
+        swift --version
       
+    - name: Test native recording and migration
+      run: swift test
+
     - name: Build Release
       run: swift build -c release
       
@@ -23,6 +40,8 @@ jobs:
       run: |
         mkdir -p LingoClass.app/Contents/MacOS
         mkdir -p LingoClass.app/Contents/Resources
+        cp -R ClassroomTranslator/Resources/AccentECAPA.mlpackage LingoClass.app/Contents/Resources/
+        cp ClassroomTranslator/Resources/labels.json LingoClass.app/Contents/Resources/
         cp .build/release/ClassroomTranslator LingoClass.app/Contents/MacOS/LingoClass
         if [ -d ClassroomTranslator/Resources ]; then
           cp -R ClassroomTranslator/Resources/*.lproj LingoClass.app/Contents/Resources/

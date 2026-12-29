@@ -1,5 +1,10 @@
 // swift-tools-version: 5.9
 import PackageDescription
+import Foundation
+
+let classifier = "Resources/AccentECAPA.mlpackage"
+let modelResources: [Resource] = FileManager.default.fileExists(atPath: "ClassroomTranslator/" + classifier)
+    ? [.copy(classifier)] : []
 
 let package = Package(
     name: "ClassroomTranslator",
@@ -14,9 +19,12 @@ let package = Package(
         .executableTarget(
             name: "ClassroomTranslator",
             path: "ClassroomTranslator",
-            resources: [
-                .process("Resources")
+            resources: modelResources + [
+                .copy("Resources/labels.json"),
+                .process("Resources/zh-Hans.lproj"),
+                .copy("Resources/AppIcon.png")
             ]
-        )
+        ),
+        .testTarget(name: "ClassroomTranslatorTests", dependencies: ["ClassroomTranslator"])
     ]
 )
