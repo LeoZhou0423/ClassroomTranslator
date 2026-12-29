@@ -45,7 +45,8 @@ struct RecordingView: View {
             }.padding()
             Divider()
             HStack {
-                Text(localOnly ? "仅设备端识别" : "允许 Apple 联网识别")
+                Text((phase == .recording || phase == .starting ? session.deviceOnly : localOnly) ? "仅设备端识别" : "允许 Apple 联网识别")
+                if phase == .recording { Text(session.savingAudio ? "保存音频" : "仅保存文字") }
                 Text(session.record?.sourceLocale ?? locale)
                 Text("→ \(session.record?.targetLocale ?? target)")
                 Spacer()
@@ -91,6 +92,7 @@ struct RecordingView: View {
             following = autoScroll
             if immediate { start() }
         }
+        .onChange(of: autoScroll) { _, enabled in following = enabled && !frozen }
         .onDisappear {
             let active = session
             Task { await active.closeWindow() }

@@ -20,6 +20,8 @@ final class RecordingSession {
     private(set) var closing = false
     private(set) var message = ""
     private(set) var audioError = ""
+    private(set) var deviceOnly = true
+    private(set) var savingAudio = false
     private(set) var locale = "en-GB"
     private(set) var target = "zh-Hans"
     private var generation = 0
@@ -55,11 +57,13 @@ final class RecordingSession {
         locale = SpeechManager.resolved(choice, preferred: course?.preferredLocale)
         record.sourceLocale = locale
         record.audioEnabled = record.audioEnabled || archive
+        deviceOnly = localOnly
+        savingAudio = archive
         generation += 1
         let current = generation
         clip = UUID()
         let destination = archive ? AudioArchive.url(record.id, clip) : nil
-        let terms = (course?.glossary ?? "").components(separatedBy: CharacterSet(charactersIn: "，,\n")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let terms = StudyGuide.glossary(course?.glossary)
         state.beginStarting()
         message = "正在检查麦克风与识别权限…"
         speech.lines = { [weak self] updates, partial in
@@ -98,7 +102,7 @@ final class RecordingSession {
             guard generation == current, !closing else { return }
             step = nil
             if let error {
-                speech.abort()
+                if !(error is RecordingStartupStep.StartupError) { speech.abort() }
                 generation += 1
                 message = error.localizedDescription
                 state.failStart(resumable: true)

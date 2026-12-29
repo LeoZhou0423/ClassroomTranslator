@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     
     steps:
@@ -25,9 +25,9 @@ jobs:
         if ! test -d ClassroomTranslator/Resources/AccentECAPA.mlpackage; then
           cp -R .native-model/ClassroomTranslator/Resources/AccentECAPA.mlpackage ClassroomTranslator/Resources/
         fi
-    - name: Select Xcode 16.4
+    - name: Show macOS toolchain
       run: |
-        if test -d /Applications/Xcode_16.4.app; then sudo xcode-select -s /Applications/Xcode_16.4.app; fi
+        xcodebuild -version
         swift --version
       
     - name: Test native recording and migration

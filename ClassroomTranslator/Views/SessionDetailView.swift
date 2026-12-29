@@ -17,6 +17,10 @@ struct SessionDetailView: View {
     @State private var removeAudio = false
     @State private var translation = TranslationManager()
     @State private var translating = false
+    @State private var chapters: [StudyGuide.Chapter] = []
+    @State private var playingID: UUID?
+    @State private var followAudio = true
+    @State private var playbackTask: Task<Void, Never>?
     @State private var selectedID: UUID?
     @State private var note = ""
     @State private var editing = false
@@ -32,15 +36,16 @@ struct SessionDetailView: View {
     private var filtered: [TranscriptSegment] {
         rows.filter { ($0.starred == true || tab != "stars") && $0.matches(search) }
     }
-    private var highlights: [TranscriptSegment] {
-        let saved = rows.filter { $0.starred == true || $0.note?.isEmpty == false }
-        if !saved.isEmpty { return saved }
-        let stride = max(1, (rows.count + 5) / 6)
-        return rows.enumerated().compactMap { $0.offset % stride == 0 ? $0.element : nil }
-    }
-    private var terms: [String] {
-        (record.course?.glossary ?? "").components(separatedBy: CharacterSet(charactersIn: ",，\n"))
-            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    private var terms: [String] { StudyGuide.glossary(record.course?.glossary) }
+
+    private func buildOutline() {
+        let captions = rows, vocabulary = terms
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                StudyGuide.chapters(captions, glossary: vocabulary)
+            }.value
+            if tab == "outline" { chapters = result }
+        }
     }
 
     var body: some View {
@@ -70,12 +75,21 @@ struct SessionDetailView: View {
             }
         }
         .padding()
+        .toolbar {
+            if canEdit && store.activeID == nil {
+                NavigationLink("继续录音") { RecordingView(course: record.course, existing: record) }
+            }
+        }
         .onAppear {
             rows = record.segments
             search = rows.contains(where: { $0.matches(initialSearch) }) ? initialSearch : ""
             clips = AudioArchive.clips(record.id)
         }
+        .onChange(of: tab) { _, value in
+            if value == "outline" { buildOutline() }
+        }
         .onDisappear {
+            playbackTask?.cancel()
             player?.stop()
             audioRequest = UUID()
             task?.cancel()
@@ -85,7 +99,10 @@ struct SessionDetailView: View {
         .confirmationDialog("永久删除此课堂的本机音频？文字将保留。", isPresented: $removeAudio, titleVisibility: .visible) {
             Button("删除音频", role: .destructive) {
                 do {
+                    playbackTask?.cancel()
                     player?.stop()
+                    player = nil
+                    playingID = nil
                     try AudioArchive.remove(record.id)
                     record.audioEnabled = false
                     clips = []
@@ -147,10 +164,11 @@ struct SessionDetailView: View {
     private var playback: some View {
         HStack {
             Menu("回听录音") {
-                ForEach(clips, id: \.self) { url in
-                    Button(url.deletingPathExtension().lastPathComponent.prefix(8).description) { play(url, from: 0) }
+                ForEach(clips.indices, id: \.self) { i in
+                    Button("第 \(i + 1) 段") { play(clips[i], from: 0) }
                 }
             }
+            Toggle("跟随", isOn: $followAudio)
             Button("−5 秒") { if let player { player.currentTime = max(0, player.currentTime - 5) } }
             Button("播放 / 暂停") {
                 if let player { if player.isPlaying { player.pause() } else { player.play() } }
@@ -171,13 +189,22 @@ struct SessionDetailView: View {
         ScrollViewReader { proxy in
             List {
                 if tab == "outline" {
-                    Text("原句提纲 · 优先列出已标记的重点和笔记，没有标记时按课堂顺序等距摘录。").font(.caption)
-                    ForEach(highlights) { row in
-                        Button(row.original) {
+                    Text("本机提纲 · 按课堂顺序提取重复概念、术语和重点原句。点选可核对上下文。").font(.caption)
+                    if chapters.isEmpty { Text("暂无可提取的定稿") }
+                    ForEach(chapters) { chapter in
+                        Button {
+                            let id = chapter.id
                             search = ""
                             tab = "all"
-                            Task { @MainActor in await Task.yield(); proxy.scrollTo(row.id, anchor: .center) }
-                        }
+                            Task { @MainActor in await Task.yield(); proxy.scrollTo(id, anchor: .center) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("第 \(chapter.index) 节  \(chapter.keyword) · \(chapter.source.timestamp.formatted(date: .omitted, time: .shortened))").font(.headline)
+                                Text(chapter.source.original)
+                                if !chapter.source.translated.isEmpty { Text(chapter.source.translated).foregroundStyle(Color.accentColor) }
+                                if let note = chapter.source.note, !note.isEmpty { Text(note).italic() }
+                            }
+                        }.buttonStyle(.plain)
                     }
                 } else if tab == "terms" {
                     if terms.isEmpty { Text("在课程页添加术语后，可在这里查找例句。") }
@@ -187,6 +214,9 @@ struct SessionDetailView: View {
                 } else {
                     ForEach(filtered) { row in rowView(row).id(row.id) }
                 }
+            }
+            .onChange(of: playingID) { _, id in
+                if let id, followAudio, tab == "all", search.isEmpty { proxy.scrollTo(id, anchor: .center) }
             }
         }
     }
@@ -210,6 +240,7 @@ struct SessionDetailView: View {
             Text(row.translated.isEmpty ? "未翻译" : row.translated).foregroundStyle(Color.accentColor).textSelection(.enabled)
             if let note = row.note, !note.isEmpty { Text(note).font(.callout).textSelection(.enabled) }
         }.padding(.vertical, 6)
+            .listRowBackground(playingID == row.id ? Color.accentColor.opacity(0.15) : Color.clear)
     }
 
     private func mutate(_ id: UUID, change: (CaptionEntry) -> Void) {
@@ -254,7 +285,18 @@ struct SessionDetailView: View {
             audio.rate = rate
             audio.currentTime = offset
             player = audio
-            if !audio.play() { message = "无法播放该音频。" }
+            guard audio.play(), let clip = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+                message = "无法播放该音频。"
+                return
+            }
+            playbackTask?.cancel()
+            playbackTask = Task { @MainActor in
+                while !Task.isCancelled {
+                    let id = StudyGuide.activeRow(in: rows, clip: clip, at: audio.currentTime)
+                    if id != playingID { playingID = id }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
+                }
+            }
         } catch { message = error.localizedDescription }
     }
 

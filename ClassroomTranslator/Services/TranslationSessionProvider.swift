@@ -66,7 +66,7 @@ struct TranslationSessionHost<Content: View>: View {
             }
             .translationTask(config) { session in
                 let source = TranslationManager.resolveAutoSource(sourceLanguage ?? language)
-                manager.attach(session: session, sourceLanguage: source, targetLanguage: targetLanguage ?? target)
+                await manager.serve(session: session, sourceLanguage: source, targetLanguage: targetLanguage ?? target)
             }
     }
 

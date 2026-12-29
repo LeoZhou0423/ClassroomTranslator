@@ -35,7 +35,7 @@ struct HomeView: View {
                         Button("重试保存") { historyStore.save(refresh: true) }
                     }.padding(.horizontal)
                 }
-                if let last = historyStore.records.first, historyStore.activeID == nil {
+                if let last = historyStore.records.first(where: { $0.unfinished }) ?? historyStore.records.first, historyStore.activeID == nil {
                     NavigationLink {
                         RecordingView(course: last.course, existing: last)
                     } label: {

@@ -217,7 +217,7 @@ struct SettingsView: View {
             .formStyle(.grouped)
         }
         .frame(minWidth: 450, minHeight: 550)
-        .task {
+        .task(id: translationManager?.hasSession) {
             await translationManager?.refreshModelStatus()
         }
     }

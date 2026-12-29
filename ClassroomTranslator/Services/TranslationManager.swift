@@ -19,13 +19,20 @@ final class TranslationManager {
     /// TranslationSession 没有公开初始化器，只能由系统提供；
     /// 用 Any 存放以保证 macOS 14 SDK 下也能编译。
     private var sessionStorage: Any?
+    private var sessionID = UUID()
+    private var sessionEnd: AsyncStream<Void>.Continuation?
     private let requestGate = TranslationRequestGate()
     private var sourceLanguageCode = ""
     private var targetLanguageCode = ""
 
     #if canImport(Translation)
     @available(macOS 15, *)
-    func attach(session: TranslationSession, sourceLanguage: String, targetLanguage: String) {
+    func serve(session: TranslationSession, sourceLanguage: String, targetLanguage: String) async {
+        guard !Task.isCancelled else { return }
+        detachSession()
+        let current = sessionID
+        let (lifetime, end) = AsyncStream<Void>.makeStream()
+        sessionEnd = end
         sessionStorage = session
         #if compiler(>=6.3)
         if #available(macOS 26.4, *) {
@@ -35,6 +42,9 @@ final class TranslationManager {
         sourceLanguageCode = sourceLanguage
         targetLanguageCode = targetLanguage
         modelReady = Self.baseLanguage(sourceLanguage) == Self.baseLanguage(targetLanguage) ? true : nil
+        // Only use this session while SwiftUI owns the translation task.
+        for await _ in lifetime { }
+        if sessionID == current { detachSession() }
     }
     #endif
 
@@ -63,7 +73,11 @@ final class TranslationManager {
     /// 让后续 translate 走“无会话”分支返回空串，而不是踩到已失效的会话。
     /// （只影响新发起的调用，进行中的 await 无法被此方法保护。）
     func detachSession() {
+        sessionID = UUID()
+        sessionEnd?.finish()
+        sessionEnd = nil
         sessionStorage = nil
+        modelReady = nil
     }
 
     nonisolated static func resolveAutoSource(_ source: String) -> String {
@@ -88,13 +102,15 @@ final class TranslationManager {
         if !sourceLanguageCode.isEmpty && Self.baseLanguage(sourceLanguageCode) == Self.baseLanguage(targetLanguageCode) {
             return text
         }
+        let id = sessionID
         await requestGate.acquire()
+        guard id == sessionID else { await requestGate.release(); return "" }
         if Task.isCancelled { await requestGate.release(); return "" }
         isTranslating = true
         let result = await performTranslation(text)
         isTranslating = false
         await requestGate.release()
-        return result
+        return id == sessionID && !Task.isCancelled ? result : ""
     }
 
     private static func baseLanguage(_ identifier: String) -> String {
@@ -106,17 +122,22 @@ final class TranslationManager {
         #if canImport(Translation)
         if #available(macOS 15, *) {
             if let session = sessionStorage as? TranslationSession {
+                let current = sessionID
                 do {
                     if modelReady != true {
-                        try await session.prepareTranslation()
-                        modelReady = true
+                        let ready = await prepareSucceeds(session)
+                        guard current == sessionID, !Task.isCancelled else { return "" }
+                        modelReady = ready
+                        guard ready else { lastErrorMessage = "翻译模型尚未就绪，请检查语言包后重试。"; return "" }
                     }
                     let response = try await session.translate(text)
+                    guard current == sessionID, !Task.isCancelled else { return "" }
                     lastErrorMessage = ""
                     return response.targetText
                 } catch is CancellationError {
                     return ""
                 } catch {
+                    guard current == sessionID else { return "" }
                     // A transient session failure must not permanently disable
                     // translation for the rest of the recording. The next call
                     // will prepare the session again.
@@ -160,7 +181,9 @@ final class TranslationManager {
                 modelReady = false
                 return
             }
-            modelReady = await prepareSucceeds(session)
+            let current = sessionID
+            let ready = await prepareSucceeds(session)
+            if current == sessionID { modelReady = ready }
             return
         }
         #endif
@@ -178,7 +201,9 @@ final class TranslationManager {
         #if canImport(Translation)
         if #available(macOS 15, *) {
             guard let session = sessionStorage as? TranslationSession else { return false }
+            let current = sessionID
             let ready = await prepareSucceeds(session, timeoutSeconds: 30)
+            guard current == sessionID else { return false }
             modelReady = ready
             return ready
         }
