@@ -10,6 +10,14 @@ enum AudioArchive {
         folder(record).appendingPathComponent(clip.uuidString + ".caf")
     }
 
+    static func clips(_ record: UUID) -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder(record), includingPropertiesForKeys: [.creationDateKey])) ?? []
+        return files.filter { $0.pathExtension == "caf" }.sorted {
+            ((try? $0.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
+                < ((try? $1.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
+        }
+    }
+
     static func remove(_ record: UUID) throws {
         let directory = folder(record)
         if FileManager.default.fileExists(atPath: directory.path) {

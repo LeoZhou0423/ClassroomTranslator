@@ -1,79 +1,98 @@
 import SwiftUI
 
-@MainActor
-struct HistoryView: View {
-    @Environment(HistoryStore.self) private var historyStore
-    @Environment(\.dismiss) private var dismiss
-    
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("History").font(.headline)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(.bordered)
-            }.padding()
-            Divider()
-            if historyStore.records.isEmpty { emptyState } else { recordList }
-        }.frame(minWidth: 500, minHeight: 400)
-    }
-    
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Image(systemName: "clock.arrow.circlepath").font(.system(size: 48)).foregroundColor(.secondary)
-            Text("No Records Yet").font(.title3).foregroundColor(.secondary)
-            Text("Your saved transcripts will appear here").font(.subheadline).foregroundColor(.secondary)
-            Spacer()
-        }
-    }
-    
-    private var recordList: some View {
-        List { ForEach(historyStore.records) { record in RecordRow(record: record) } }.listStyle(.plain)
+extension TranscriptRecord {
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || title.localizedCaseInsensitiveContains(query) ||
+        (course?.name.localizedCaseInsensitiveContains(query) == true) ||
+        segments.contains { $0.matches(query) }
     }
 }
 
-@MainActor
-struct RecordRow: View {
+extension TranscriptSegment {
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || original.localizedCaseInsensitiveContains(query)
+            || translated.localizedCaseInsensitiveContains(query)
+            || note?.localizedCaseInsensitiveContains(query) == true
+    }
+}
+
+struct RecordLabel: View {
     let record: TranscriptRecord
-    @Environment(HistoryStore.self) private var historyStore
-    @State private var showDetail = false
-    
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading) {
+            Text(record.title).font(.headline)
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(record.title).font(.headline)
-                    HStack {
-                        Label(record.date.formatted(date: .abbreviated, time: .shortened), systemImage: "calendar")
-                        Spacer()
-                        Label(formatDuration(record.duration), systemImage: "clock")
-                    }.font(.caption).foregroundColor(.secondary)
-                }
-                Spacer()
-                Menu {
-                    Button(action: { showDetail = true }) { Label("View", systemImage: "eye") }
-                    Button(action: { ExportManager.exportSingle(record: record) }) { Label("Export", systemImage: "square.and.arrow.up") }
-                    Divider()
-                    Button(role: .destructive) { historyStore.deleteRecord(record) } label: { Label("Delete", systemImage: "trash") }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton)
-            }
-            if showDetail {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(record.segments) { segment in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(segment.original).font(.subheadline)
-                                Text(segment.translated).font(.caption).foregroundColor(.blue)
-                            }.padding(.vertical, 2)
+                Text(record.date.formatted())
+                Text(Duration.seconds(record.duration).formatted(.time(pattern: .hourMinuteSecond)))
+                if record.unfinished { Text("未结束").foregroundStyle(.orange) }
+                if record.damaged { Text("内容损坏 · 已保留原件").foregroundStyle(.red) }
+            }.font(.caption).foregroundStyle(.secondary)
+        }.padding(.vertical, 4)
+    }
+}
+
+struct HistoryView: View {
+    @Environment(HistoryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var trash = false
+    @State private var selected: TranscriptRecord?
+    @State private var confirm = false
+    @State private var limit = 50
+
+    private var matches: [TranscriptRecord] {
+        store.allRecords.filter { ($0.trashedAt != nil) == trash && $0.matches(search) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                HStack {
+                    Picker("范围", selection: $trash) {
+                        Text("课堂记录").tag(false)
+                        Text("最近删除").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                    TextField("搜索课程、全文和笔记", text: $search)
+                    Button("Done") { dismiss() }
+                }.padding()
+                if let issue = store.issue { Text(issue).foregroundStyle(.red) }
+                List {
+                    if trash {
+                        ForEach(store.allCourses.filter { $0.trashedAt != nil }) { course in
+                            HStack {
+                                Text(course.name)
+                                Spacer()
+                                Button("恢复课程") { store.restore(course) }
+                            }
                         }
                     }
-                }.frame(maxHeight: 300).padding(8).background(Color(nsColor: .controlBackgroundColor)).cornerRadius(6)
+                    ForEach(matches.prefix(limit)) { record in
+                        HStack {
+                            if trash {
+                                RecordLabel(record: record)
+                                Spacer()
+                                Button("恢复") { store.restore(record) }
+                            } else {
+                                NavigationLink { SessionDetailView(record: record, initialSearch: search) } label: {
+                                    RecordLabel(record: record)
+                                }
+                                Button("导出") { ExportManager.exportSingle(record: record) }.disabled(record.damaged)
+                            }
+                            Button(role: .destructive) { selected = record; confirm = true } label: {
+                                Image(systemName: "trash")
+                            }.disabled(store.activeID == record.id)
+                        }
+                    }
+                    if matches.count > limit { Button("加载更多") { limit += 50 } }
+                }
             }
-        }.padding(.vertical, 4).onTapGesture { withAnimation { showDetail.toggle() } }
-    }
-    
-    private func formatDuration(_ duration: TimeInterval) -> String {
-        let hours = Int(duration) / 3600; let minutes = (Int(duration) % 3600) / 60; let seconds = Int(duration) % 60
-        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, seconds) : String(format: "%d:%02d", minutes, seconds)
+            .confirmationDialog(trash ? "永久删除记录及本机音频？" : "将此课堂移入最近删除？", isPresented: $confirm, titleVisibility: .visible) {
+                Button(trash ? "永久删除" : "移入最近删除", role: .destructive) {
+                    guard let selected else { return }
+                    if trash { store.purge(selected) } else { store.deleteRecord(selected) }
+                }
+                Button("取消", role: .cancel) {}
+            }
+        }.frame(minWidth: 580, minHeight: 420)
     }
 }

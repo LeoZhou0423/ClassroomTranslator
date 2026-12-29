@@ -1,98 +1,37 @@
 import SwiftUI
 
 struct CourseDetailView: View {
-    @Environment(HistoryStore.self) private var historyStore
+    @Environment(HistoryStore.self) private var store
     let course: Course
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var showRecording = false
-    @State private var showDeleteConfirm = false
-
-    private var courseRecords: [TranscriptRecord] {
-        historyStore.recordsForCourse(course)
-    }
-
-    private var latestRecord: TranscriptRecord? {
-        courseRecords.first
-    }
+    @State private var search = ""
+    @State private var terms = ""
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Header
+        VStack {
             HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(course.name).font(.title2).bold()
-                    Label(course.accentName, systemImage: "waveform")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                VStack(alignment: .leading) {
+                    Text(course.name).font(.title2.bold())
+                    Text(course.preferredLocale ?? course.accentName).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(action: { showRecording = true }) {
+                NavigationLink { RecordingView(course: course) } label: {
                     Label("New Recording", systemImage: "mic.fill")
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            .padding()
-
-            Divider()
-
-            // Transcript content
-            if let record = latestRecord, !record.segments.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        // 英文全文
-                        Text(record.fullTranscript)
-                            .font(.system(size: 15))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(Color(nsColor: .controlBackgroundColor))
-                            .cornerRadius(8)
-                        // 中文全文
-                        Text(record.fullTranslation)
-                            .font(.system(size: 15))
-                            .foregroundColor(.blue)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(Color.blue.opacity(0.05))
-                            .cornerRadius(8)
-                    }
-                    .padding()
-                }
-            } else {
-                VStack(spacing: 16) {
-                    Image(systemName: "mic.circle")
-                        .font(.system(size: 50))
-                        .foregroundColor(.secondary)
-                    Text("No recordings yet")
-                        .foregroundColor(.secondary)
-                    Button("Start First Recording") { showRecording = true }
-                        .buttonStyle(.bordered)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.buttonStyle(.borderedProminent)
+            }.padding(.horizontal)
+            HStack {
+                TextField("课程术语，用逗号分隔", text: $terms)
+                Button("保存术语") { course.glossary = terms; store.save() }
+            }.padding(.horizontal)
+            TextField("搜索原文、译文和笔记", text: $search).textFieldStyle(.roundedBorder).padding(.horizontal)
+            List(store.recordsForCourse(course).filter { $0.matches(search) }) { record in
+                NavigationLink {
+                    SessionDetailView(record: record, initialSearch: search)
+                } label: { RecordLabel(record: record) }
+            }.overlay {
+                if store.recordsForCourse(course).isEmpty { Text("No recordings yet").foregroundStyle(.secondary) }
             }
         }
-        .navigationDestination(isPresented: $showRecording) {
-            RecordingView(course: course)
-        }
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button(role: .destructive, action: { showDeleteConfirm = true }) {
-                    Image(systemName: "trash")
-                }
-            }
-        }
-        .confirmationDialog(
-            "Delete Course",
-            isPresented: $showDeleteConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("Delete", role: .destructive) {
-                historyStore.deleteCourse(course)
-                dismiss()
-            }
-            Button("Cancel", role: .cancel) { }
-        } message: {
-            Text("Are you sure you want to delete this course? All recordings will be removed.")
-        }
+        .onAppear { terms = course.glossary ?? "" }
+        .padding(.top)
     }
 }

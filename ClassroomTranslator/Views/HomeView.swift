@@ -3,38 +3,65 @@ import SwiftUI
 struct HomeView: View {
     @Environment(HistoryStore.self) private var historyStore
     @State private var showNewCourse = false
+    @State private var quick = false
+    @State private var history = false
     @State private var selectedCourse: Course?
     @State private var navigateToCourse = false
     @State private var courseToDelete: Course?
     @State private var showDeleteConfirm = false
 
+    private var suggested: Course? {
+        let now = Date()
+        return historyStore.courses.filter { abs($0.createdAt.timeIntervalSince(now)) < 5400 }
+            .min { abs($0.createdAt.timeIntervalSince(now)) < abs($1.createdAt.timeIntervalSince(now)) }
+    }
+
     var body: some View {
         NavigationStack {
-            Group {
-                if historyStore.courses.isEmpty {
-                    emptyState
-                } else {
-                    courseList
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Button { quick = true } label: { Label("立即录音", systemImage: "mic.fill") }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(historyStore.activeID != nil)
+                    if let course = suggested {
+                        NavigationLink("当前课程 · " + course.name) { RecordingView(course: course) }
+                    }
+                    Spacer()
+                    Button { history = true } label: { Label("历史与回收站", systemImage: "clock") }
+                }.padding()
+                if let issue = historyStore.issue {
+                    HStack {
+                        Text(issue).foregroundStyle(.red)
+                        Button("重试保存") { historyStore.save(refresh: true) }
+                    }.padding(.horizontal)
                 }
+                if let last = historyStore.records.first, historyStore.activeID == nil {
+                    NavigationLink {
+                        RecordingView(course: last.course, existing: last)
+                    } label: {
+                        Label((last.unfinished ? "恢复未结束的录音 · " : "继续上次录音 · ") + last.title, systemImage: "arrow.clockwise")
+                    }.disabled(last.damaged).padding(.horizontal)
+                }
+                if historyStore.courses.isEmpty { emptyState }
+                else { courseList }
             }
             .navigationTitle("My Courses")
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button(action: { showNewCourse = true }) {
-                        Image(systemName: "plus")
-                    }
+                    Button { showNewCourse = true } label: { Image(systemName: "plus") }
                 }
             }
-            .navigationDestination(isPresented: $showNewCourse) {
+            .sheet(isPresented: $history) { HistoryView() }
+            .sheet(isPresented: $showNewCourse) {
                 NewCourseView(onCreate: { course in
+                    showNewCourse = false
                     selectedCourse = course
                     navigateToCourse = true
                 })
             }
+            .navigationDestination(isPresented: $quick) { RecordingView(course: nil, immediate: true) }
             .navigationDestination(isPresented: $navigateToCourse) {
-                if let course = selectedCourse {
-                    CourseDetailView(course: course)
-                }
+                if let course = selectedCourse { CourseDetailView(course: course) }
             }
         }
     }
@@ -77,7 +104,12 @@ struct HomeView: View {
                     }
                 }
             }
-            .onDelete(perform: deleteCourses)
+            .onDelete { offsets in
+                if let first = offsets.first {
+                    courseToDelete = historyStore.courses[first]
+                    showDeleteConfirm = true
+                }
+            }
         }
         .listStyle(.inset)
         .confirmationDialog(
@@ -85,7 +117,10 @@ struct HomeView: View {
             isPresented: $showDeleteConfirm,
             titleVisibility: .visible
         ) {
-            Button("Delete", role: .destructive) {
+            Button("只删除课程，保留课堂记录") {
+                if let course = courseToDelete { historyStore.deleteCourse(course, keepRecords: true) }
+            }
+            Button("课程与录音一起移入回收站", role: .destructive) {
                 if let course = courseToDelete {
                     historyStore.deleteCourse(course)
                     courseToDelete = nil
@@ -93,7 +128,7 @@ struct HomeView: View {
             }
             Button("Cancel", role: .cancel) { courseToDelete = nil }
         } message: {
-            Text("Are you sure you want to delete this course? All recordings will be removed.")
+            Text("可以在历史记录的回收站中恢复。")
         }
     }
 
@@ -126,9 +161,4 @@ struct HomeView: View {
         .padding(.horizontal, 8)
     }
 
-    private func deleteCourses(at offsets: IndexSet) {
-        for index in offsets {
-            historyStore.deleteCourse(historyStore.courses[index])
-        }
-    }
 }

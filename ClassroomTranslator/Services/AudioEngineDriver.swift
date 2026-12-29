@@ -4,7 +4,8 @@ import AVFoundation
 /// 所有可能阻塞的音频 API（installTap/prepare/start/stop）都在专用后台
 /// 队列执行，绝不占用主线程，避免“点开始卡死 / 全屏假死”。
 /// 非 actor 隔离，无并发编译告警；引擎所有权都在这类内部。
-final class AudioEngineDriver {
+// All mutations of the engine and tap installation state run on queue.
+final class AudioEngineDriver: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.classroomtranslator.audioEngine")
     private var _tapInstalled = false
     private let _engine = AVAudioEngine()
