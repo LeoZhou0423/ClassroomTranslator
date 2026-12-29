@@ -17,6 +17,9 @@ struct SettingsView: View {
     
     @AppStorage("localOnly") private var localOnly = true
     @AppStorage("archive") private var archive = false
+    @AppStorage("audioRetention") private var retention = 0
+    @State private var proposedRetention = 0
+    @State private var confirmRetention = false
     @AppStorage("overlayBlur") private var overlayBlur = false
     @AppStorage("clickThrough") private var clickThrough = false
     @AppStorage("overlayLocked") private var locked = false
@@ -133,6 +136,19 @@ struct SettingsView: View {
                     Text(localOnly ? "当前语言不支持本地识别时会停止启动。" : "系统可能将课堂音频发送至 Apple 进行识别。")
                     Toggle("保存本机回听音频", isOn: $archive)
                     Text("请先获得录音许可。音频存入本机应用支持目录，可在课堂详情删除。")
+                    Picker("本机音频保留期限", selection: Binding(get: { retention }, set: { value in
+                        if value == 0 { retention = 0 }
+                        else { proposedRetention = value; confirmRetention = true }
+                    })) {
+                        Text("不自动删除").tag(0)
+                        ForEach([7, 30, 90], id: \.self) { days in Text("\(days) 天").tag(days) }
+                    }
+                    .confirmationDialog("下次启动时永久清理超过 \(proposedRetention) 天的课堂音频？", isPresented: $confirmRetention, titleVisibility: .visible) {
+                        Button("确认开启自动清理", role: .destructive) { retention = proposedRetention }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("包含此前保存的音频。不会删除文字、未结束的课堂或回收站中的音频。")
+                    }
                 }
                 Section("悬浮字幕") {
                     Picker("内容", selection: $overlayMode) {

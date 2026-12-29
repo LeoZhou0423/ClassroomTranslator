@@ -10,6 +10,7 @@ struct RecordingView: View {
     var existing: TranscriptRecord? = nil
     var immediate = false
     @State private var session = RecordingSession()
+    @State private var mic = MicrophoneCheck()
     @State private var choice = "auto"
     @State private var initialized = false
     @State private var settings = false
@@ -17,7 +18,7 @@ struct RecordingView: View {
     @State private var following = true
     @State private var unseen = 0
     @State private var frozen = false
-    @State private var anchorCount = 0
+    @State private var frozenRows: [TranscriptSegment] = []
     @AppStorage("translationTarget") private var target = "zh-Hans"
     @AppStorage("recognitionLanguage") private var defaultLocale = "auto"
     @AppStorage("localOnly") private var localOnly = true
@@ -61,6 +62,13 @@ struct RecordingView: View {
                     Text(AVCaptureDevice.default(for: .audio)?.localizedName ?? "未检测到麦克风")
                     Text(SFSpeechRecognizer(locale: Locale(identifier: locale))?.supportsOnDeviceRecognition == true
                          ? "支持设备端识别" : "当前语言的设备端识别不可用")
+                    HStack {
+                        Button(mic.active ? "停止试音" : "试音 3 秒") {
+                            if mic.active { mic.stop() } else { mic.start() }
+                        }.disabled(store.activeID != nil)
+                        ProgressView(value: Double(min(1, mic.peak * 4))).frame(width: 100)
+                        Text(mic.status)
+                    }
                     Toggle("保存本机音频以供回听", isOn: $archive)
                     Text("请先获得录音许可。").font(.caption)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -94,6 +102,7 @@ struct RecordingView: View {
         }
         .onChange(of: autoScroll) { _, enabled in following = enabled && !frozen }
         .onDisappear {
+            mic.stop()
             let active = session
             Task { await active.closeWindow() }
         }
@@ -103,8 +112,10 @@ struct RecordingView: View {
         .sheet(isPresented: $history) { HistoryView() }
     }
 
+    private static let supported = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") })
+
     private var availableLanguages: [String] {
-        var codes = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") })
+        var codes = Self.supported
         if choice != "auto" { codes.insert(choice) }
         return codes.sorted()
     }
@@ -113,20 +124,20 @@ struct RecordingView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 16) {
-                    ForEach(session.rows.prefix(frozen ? anchorCount : session.rows.count)) { row in
+                    ForEach(frozen ? frozenRows : session.rows) { row in
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 5) {
                                 if readingMode != "translated" || row.translated.isEmpty { Text(row.original).font(.system(size: fontSize)) }
                                 if !row.translated.isEmpty && readingMode != "original" {
                                     Text(row.translated).font(.system(size: fontSize + 1)).foregroundStyle(Color.accentColor)
                                 } else if row.translated.isEmpty && !session.pending.contains(row.id) {
-                                    Button(row.isFinal ? "未翻译 · 重试" : "未定稿 · 确认并翻译") { session.retry(row) }.font(.caption)
+                                    Button(row.isFinal ? "未翻译 · 重试" : "未定稿 · 确认并翻译") { session.retry(row) }.font(.caption).disabled(frozen)
                                 }
                             }.textSelection(.enabled)
                             Spacer()
                             Button { session.star(row.id) } label: {
                                 Image(systemName: row.starred == true ? "star.fill" : "star")
-                            }.buttonStyle(.plain).help("标记重点")
+                            }.buttonStyle(.plain).help("标记重点").disabled(frozen)
                         }.id(row.id)
                     }
                     if !frozen { Text(session.draft).foregroundStyle(.secondary) }
@@ -145,6 +156,7 @@ struct RecordingView: View {
                 if !following || frozen {
                     Button("回到实时 · 新增 \(unseen) 句") {
                         frozen = false
+                        frozenRows = []
                         following = true
                         unseen = 0
                         Task { @MainActor in await Task.yield(); proxy.scrollTo("tail", anchor: .bottom) }
@@ -163,9 +175,9 @@ struct RecordingView: View {
                 Text("原文").tag("original")
             }.labelsHidden().frame(width: 110)
             Button {
-                anchorCount = session.rows.count
                 frozen.toggle()
-                following = !frozen
+                frozenRows = frozen ? session.rows : []
+                following = false
             } label: { Image(systemName: frozen ? "lock.fill" : "lock.open") }.help("冻结阅读位置")
             Button { if let row = session.rows.last { session.star(row.id) } } label: {
                 Image(systemName: "star")
@@ -184,7 +196,7 @@ struct RecordingView: View {
                 if phase == .recording {
                     Button("暂停") { Task { await session.pause() } }
                 } else {
-                    Button(phase == .idle ? "开始录音" : "继续录音") { start() }.buttonStyle(.borderedProminent)
+                    Button(phase == .idle ? "开始录音" : "继续录音") { start() }.buttonStyle(.borderedProminent).disabled(mic.active)
                 }
                 if session.record != nil { Button("结束", role: .destructive, action: finish) }
             }
@@ -192,6 +204,10 @@ struct RecordingView: View {
     }
 
     private func start() {
+        if mic.active {
+            mic.stop()
+            return
+        }
         session.start(store: store, course: course, existing: existing, choice: choice,
                       target: existing?.targetLocale ?? target, archive: archive, localOnly: localOnly)
     }

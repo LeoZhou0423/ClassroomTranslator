@@ -145,3 +145,9 @@
 "Microphone permission timed out." = "麦克风权限请求超时。";
 "Recording took too long to start." = "录音启动超时。";
 "Failed to start recording." = "录音启动失败。";
+"Schedule Type" = "排课方式";
+"Weekly" = "每周";
+"Monthly" = "每月";
+"Single" = "单次";
+"Every %1$@ at %2$@" = "每%@ %@";
+"Monthly on day %1$@ at %2$@" = "每月%@日 %@";

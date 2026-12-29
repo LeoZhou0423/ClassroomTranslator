@@ -130,4 +130,13 @@ final class PersistentStoreTests: XCTestCase {
         await sink.close()
         XCTAssertEqual(delivered, Array(0..<8))
     }
+
+    func testAudioRetentionRequiresExplicitSupportedDuration() {
+        let now = Date()
+        let old = now.addingTimeInterval(-90 * 86400)
+        XCTAssertFalse(AudioArchive.expired(created: old, now: now, days: 0))
+        XCTAssertFalse(AudioArchive.expired(created: old, now: now, days: -1))
+        XCTAssertFalse(AudioArchive.expired(created: now, now: now, days: 7))
+        XCTAssertTrue(AudioArchive.expired(created: old, now: now, days: 90))
+    }
 }

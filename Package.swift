@@ -21,7 +21,7 @@ let package = Package(
             path: "ClassroomTranslator",
             resources: modelResources + [
                 .copy("Resources/labels.json"),
-                .process("Resources/zh-Hans.lproj"),
+                .copy("Resources/zh-Hans.lproj"),
                 .copy("Resources/AppIcon.png")
             ]
         ),

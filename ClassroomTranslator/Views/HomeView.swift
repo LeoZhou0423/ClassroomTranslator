@@ -12,8 +12,8 @@ struct HomeView: View {
 
     private var suggested: Course? {
         let now = Date()
-        return historyStore.courses.filter { abs($0.createdAt.timeIntervalSince(now)) < 5400 }
-            .min { abs($0.createdAt.timeIntervalSince(now)) < abs($1.createdAt.timeIntervalSince(now)) }
+        return historyStore.courses.filter { $0.distanceToClass(at: now) <= 5400 }
+            .min { $0.distanceToClass(at: now) < $1.distanceToClass(at: now) }
     }
 
     var body: some View {
@@ -150,6 +150,7 @@ struct HomeView: View {
                     .foregroundColor(.secondary)
             }
             HStack(spacing: 16) {
+                Label(course.scheduleDescription, systemImage: "calendar")
                 Label(course.accentName, systemImage: "waveform")
                 Label("\(historyStore.recordsForCourse(course).count) 次录音",
                       systemImage: "mic.fill")

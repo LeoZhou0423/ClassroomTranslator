@@ -11,6 +11,7 @@ struct CourseDetailView: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text(course.name).font(.title2.bold())
+                    Text(course.scheduleDescription).font(.caption)
                     Text(course.preferredLocale ?? course.accentName).foregroundStyle(.secondary)
                 }
                 Spacer()

@@ -8,6 +8,7 @@ struct NewCourseView: View {
     @State private var courseName = ""
     @State private var accentCode = UserDefaults.standard.string(forKey: "recognitionLanguage") ?? "auto"
     @State private var glossary = ""
+    @State private var schedule = CourseSchedule.single
     @State private var selectedDate = Date()
 
     private let accents: [(name: String, code: String)] = [
@@ -45,6 +46,14 @@ struct NewCourseView: View {
                     TextField("Course Name (e.g. MIT 6.034)", text: $courseName)
 
                     TextField("课程术语，用逗号分隔", text: $glossary)
+                    Picker("Schedule Type", selection: $schedule) {
+                        Text("Single").tag(CourseSchedule.single)
+                        Text("Weekly").tag(CourseSchedule.weekly)
+                        Text("Monthly").tag(CourseSchedule.monthly)
+                    }
+                    if schedule == CourseSchedule.monthly && Calendar.current.component(.day, from: selectedDate) > 28 {
+                        Text("为适应短月份，每月重复日期将设为 28 日。").font(.caption)
+                    }
                     DatePicker("Date & Time", selection: $selectedDate,
                                displayedComponents: [.date, .hourAndMinute])
                 }
@@ -72,6 +81,7 @@ struct NewCourseView: View {
         let name = courseName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         let course = Course(name: name, accentCode: accentCode, createdAt: selectedDate)
+        course.schedule(date: selectedDate, repeatType: schedule)
         course.glossary = glossary
         if historyStore.addCourse(course) { onCreate(course) }
     }

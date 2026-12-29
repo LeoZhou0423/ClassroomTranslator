@@ -14,6 +14,12 @@ final class Course {
     var trashedAt: Date?
     var preferredLocale: String?
     var glossary: String?
+    var scheduleType: String?
+    var weeklyWeekday: Int?
+    var monthlyDay: Int?
+    var scheduleHour: Int?
+    var scheduleMinute: Int?
+    var singleDate: Date?
 
     var accentName: String {
         let map: [String: String] = [

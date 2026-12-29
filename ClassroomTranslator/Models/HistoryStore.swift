@@ -24,6 +24,12 @@ final class HistoryStore {
                 configurations: configuration)
             context?.autosaveEnabled = false
             try reload()
+            let days = UserDefaults.standard.integer(forKey: "audioRetention")
+            if !memoryOnly && databaseURL == nil && days > 0 {
+                let ids = allRecords.filter { !$0.unfinished && $0.trashedAt == nil && $0.audioEnabled }.map(\.id)
+                do { try AudioArchive.cleanExpired(ids, days: days) }
+                catch { issue = "清理已到期音频失败。\(error.localizedDescription)" }
+            }
         } catch { issue = "无法打开课堂库，原数据已保留。\(error.localizedDescription)" }
     }
 

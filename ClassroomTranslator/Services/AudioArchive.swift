@@ -18,6 +18,23 @@ enum AudioArchive {
         }
     }
 
+    static func expired(created: Date, now: Date, days: Int) -> Bool {
+        [7, 30, 90].contains(days) && now.timeIntervalSince(created) >= Double(days) * 86400
+    }
+
+    static func cleanExpired(_ ids: [UUID], days: Int, now: Date = Date()) throws {
+        guard [7, 30, 90].contains(days) else { return }
+        for id in ids {
+            for url in clips(id) {
+                guard UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil else { continue }
+                let values = try url.resourceValues(forKeys: [.creationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
+                guard values.isRegularFile == true, values.isSymbolicLink != true,
+                      let created = values.creationDate, expired(created: created, now: now, days: days) else { continue }
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
     static func remove(_ record: UUID) throws {
         let directory = folder(record)
         if FileManager.default.fileExists(atPath: directory.path) {
