@@ -1,0 +1,110 @@
+import XCTest
+import SwiftData
+import AVFoundation
+@testable import ClassroomTranslator
+
+// Mirrors the persisted entities in c515302. Separate model containers and a
+// real SQLite file exercise lightweight migration and a second cold launch.
+private enum OriginalSchema {
+    @Model final class Course {
+        var id: UUID
+        var name: String
+        var accentCode: String
+        var createdAt: Date
+        @Relationship(deleteRule: .cascade, inverse: \TranscriptRecord.course)
+        var records: [TranscriptRecord]
+        init() {
+            id = UUID()
+            name = "Lecture"
+            accentCode = "en-US"
+            createdAt = Date()
+            records = []
+        }
+    }
+    @Model final class TranscriptRecord {
+        var id: UUID
+        var date: Date
+        var title: String
+        var segmentsData: Data
+        var duration: TimeInterval
+        var course: Course?
+        init(data: Data) {
+            id = UUID()
+            date = Date()
+            title = "Class 1"
+            segmentsData = data
+            duration = 14
+        }
+    }
+}
+
+final class PersistentStoreTests: XCTestCase {
+    @MainActor
+    func testOldDatabaseUpgradeCheckpointAndRecovery() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("test.store")
+        let old = TranscriptSegment(original: "A legacy caption", translated: "旧记录")
+        try autoreleasepool {
+            let container = try ModelContainer(for: OriginalSchema.Course.self, OriginalSchema.TranscriptRecord.self,
+                                               configurations: ModelConfiguration(url: url))
+            let context = container.mainContext
+            let course = OriginalSchema.Course()
+            context.insert(course)
+            let session = OriginalSchema.TranscriptRecord(data: try JSONEncoder().encode([old]))
+            session.course = course
+            context.insert(session)
+            try context.save()
+        }
+        try autoreleasepool {
+            let store = HistoryStore(databaseURL: url)
+            XCTAssertNil(store.issue)
+            let record = try XCTUnwrap(store.records.first)
+            XCTAssertEqual(record.course?.name, "Lecture")
+            XCTAssertEqual(record.segments.first?.translated, "旧记录")
+            XCTAssertEqual(record.duration, 14)
+            let active = try XCTUnwrap(store.begin(course: record.course, continuing: record))
+            store.append(TranscriptSegment(original: "Second", isFinal: false), to: active)
+            active.duration = 24
+            XCTAssertTrue(store.save())
+            // Deliberately omit finish() to simulate restarting after a checkpoint.
+        }
+        try autoreleasepool {
+            let store = HistoryStore(databaseURL: url)
+            let record = try XCTUnwrap(store.records.first)
+            XCTAssertTrue(record.unfinished)
+            XCTAssertEqual(record.duration, 24)
+            XCTAssertEqual(record.segments.first?.id, old.id)
+            XCTAssertEqual(record.segments.last?.isFinal, false)
+            let active = try XCTUnwrap(store.begin(course: record.course, continuing: record))
+            XCTAssertTrue(store.finish(active, elapsed: 25))
+        }
+        let reopened = HistoryStore(databaseURL: url)
+        XCTAssertEqual(reopened.records.count, 1)
+        XCTAssertEqual(reopened.records.first?.unfinished, false)
+        XCTAssertEqual(reopened.records.first?.segments.count, 2)
+    }
+
+    func testCaptureCopiesBeforeBufferReuseAndFlushesOnStop() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024))
+        input.frameLength = 1024
+        let sink = CaptureSink(destination: url, tee: nil) { _, error in XCTAssertNil(error) }
+        for i in 1...20 {
+            let channel = try XCTUnwrap(input.floatChannelData?[0])
+            channel.update(repeating: Float(i) / 100, count: 1024)
+            sink.receive(input)
+        }
+        await sink.close()
+        let file = try AVAudioFile(forReading: url)
+        XCTAssertEqual(file.length, 20480)
+        try file.read(into: input)
+        XCTAssertEqual(input.floatChannelData![0][0], 0.01, accuracy: 0.0001)
+        file.framePosition = 19 * 1024
+        try file.read(into: input)
+        XCTAssertEqual(input.floatChannelData![0][0], 0.2, accuracy: 0.0001)
+    }
+}

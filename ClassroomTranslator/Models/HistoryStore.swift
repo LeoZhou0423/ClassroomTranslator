@@ -16,10 +16,13 @@ final class HistoryStore {
     @ObservationIgnored private var index: [UUID: CaptionEntry] = [:]
     @ObservationIgnored private var flush: Task<Void, Never>?
 
-    init(memoryOnly: Bool = false) {
+    init(memoryOnly: Bool = false, databaseURL: URL? = nil) {
         do {
+            let configuration = databaseURL.map { ModelConfiguration(url: $0) }
+                ?? ModelConfiguration(isStoredInMemoryOnly: memoryOnly)
             container = try ModelContainer(for: Course.self, TranscriptRecord.self, CaptionEntry.self,
-                configurations: ModelConfiguration(isStoredInMemoryOnly: memoryOnly))
+                configurations: configuration)
+            context?.autosaveEnabled = false
             try reload()
         } catch { issue = "无法打开课堂库，原数据已保留。\(error.localizedDescription)" }
     }
@@ -119,7 +122,10 @@ final class HistoryStore {
         index.removeAll(keepingCapacity: true)
         for row in record.entries { index[row.id] = row }
         record.unfinished = true
-        guard save(refresh: true) else { return nil }
+        guard save(refresh: true) else {
+            index.removeAll()
+            return nil
+        }
         activeID = record.id
         return record
     }
@@ -146,7 +152,12 @@ final class HistoryStore {
         guard activeID == record.id else { return false }
         record.duration = elapsed
         record.unfinished = interrupted
-        guard save() else { record.unfinished = true; return false }
+        guard save() else {
+            record.unfinished = true
+            // On view destruction no controller remains to release the lease.
+            if interrupted { activeID = nil; index.removeAll() }
+            return false
+        }
         activeID = nil
         index.removeAll()
         return true
