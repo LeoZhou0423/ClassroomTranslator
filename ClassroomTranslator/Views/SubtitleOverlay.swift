@@ -4,8 +4,6 @@ import AppKit
 @MainActor
 final class SubtitleWindowController: NSWindowController {
     private let textView = NSTextView()
-    private var overlayWasVisible = false
-    private var currentPartialRange: NSRange?
 
     convenience init() {
         let window = NSPanel(
@@ -46,88 +44,32 @@ final class SubtitleWindowController: NSWindowController {
         scrollView.documentView = textView
         window.contentView = scrollView
 
-        NotificationCenter.default.addObserver(self, selector: #selector(mainWindowWillEnterFullScreen(_:)), name: NSWindow.willEnterFullScreenNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(mainWindowDidExitFullScreen(_:)), name: NSWindow.didExitFullScreenNotification, object: nil)
-
         window.center()
     }
 
-    deinit {
-        NotificationCenter.default.removeObserver(self)
-    }
-
-    @objc private func mainWindowWillEnterFullScreen(_ note: Notification) {
-        guard let entering = note.object as? NSWindow, entering != window else { return }
-        overlayWasVisible = window?.isVisible == true
-        hideWindow()
-    }
-
-    @objc private func mainWindowDidExitFullScreen(_ note: Notification) {
-        guard let exiting = note.object as? NSWindow, exiting != window else { return }
-        if overlayWasVisible {
-            overlayWasVisible = false
-            showWindow()
-        }
-    }
-
-    func appendSegment(original: String, translated: String) {
-        guard !translated.isEmpty else { return }
-        let fontSize = UserDefaults.standard.double(forKey: "fontSize").clamped(to: 12...36, default: 20)
-
-        // 移除正在显示的 partial（如有）
-        removeCurrentPartial()
-
-        let attrString = NSMutableAttributedString()
-        if textView.string.isEmpty {
-            attrString.append(NSAttributedString(string: translated, attributes: subtitleAttrs(fontSize: fontSize, color: .white)))
-        } else {
-            attrString.append(NSAttributedString(string: "\n\n", attributes: [.foregroundColor: NSColor.clear]))
-            attrString.append(NSAttributedString(string: translated, attributes: subtitleAttrs(fontSize: fontSize, color: .white)))
-        }
-        textView.textStorage?.append(attrString)
-        currentPartialRange = nil
-        scrollToBottom()
-    }
-
-    func updateCurrentText(_ text: String) {
-        // 移除旧 partial
-        removeCurrentPartial()
-
-        guard !text.isEmpty else { return }
-        let fontSize = UserDefaults.standard.double(forKey: "fontSize").clamped(to: 12...36, default: 20)
-
-        if let storage = textView.textStorage, storage.length > 0 {
-            storage.append(NSAttributedString(string: "\n", attributes: [.foregroundColor: NSColor.clear]))
-        }
-
-        let partialAttr = NSAttributedString(string: text, attributes: subtitleAttrs(fontSize: fontSize - 4, color: .systemYellow))
-        let startLocation = textView.textStorage?.length ?? 0
-        textView.textStorage?.append(partialAttr)
-        currentPartialRange = NSRange(location: startLocation, length: partialAttr.length)
-        scrollToBottom()
-    }
-
-    private func removeCurrentPartial() {
-        guard let range = currentPartialRange, let storage = textView.textStorage,
-              range.location + range.length <= storage.length else {
-            currentPartialRange = nil
-            return
-        }
-        // 也删除 partial 前的分隔换行符
-        var removeRange = range
-        if range.location > 0 {
-            let before = NSRange(location: range.location - 1, length: 1)
-            if storage.attributedSubstring(from: before).string == "\n" {
-                removeRange = NSRange(location: range.location - 1, length: range.length + 1)
+    func render(rows: [TranscriptSegment], preview: String) {
+        let settings = UserDefaults.standard
+        let size = settings.double(forKey: "fontSize").clamped(to: 12...36, default: 16)
+        let opacity = settings.double(forKey: "overlayOpacity").clamped(to: 0.3...1, default: 0.85)
+        window?.backgroundColor = NSColor.black.withAlphaComponent(opacity)
+        window?.ignoresMouseEvents = settings.bool(forKey: "clickThrough")
+        window?.isMovable = !settings.bool(forKey: "overlayLocked")
+        let mode = settings.string(forKey: "overlayMode") ?? "bilingual"
+        let output = NSMutableAttributedString(string: "")
+        for row in rows.suffix(mode == "reading" ? 30 : 2) {
+            if mode != "compact" || row.translated.isEmpty {
+                output.append(NSAttributedString(string: row.original + "\n",
+                    attributes: subtitleAttrs(fontSize: size, color: .white)))
+            }
+            if !row.translated.isEmpty {
+                output.append(NSAttributedString(string: row.translated + "\n",
+                    attributes: subtitleAttrs(fontSize: size + 2, color: .white)))
             }
         }
-        storage.deleteCharacters(in: removeRange)
-        currentPartialRange = nil
-    }
-
-    func clearAll() {
-        textView.string = ""
-        currentPartialRange = nil
+        output.append(NSAttributedString(string: preview, attributes: subtitleAttrs(fontSize: size, color: .systemYellow)))
+        let follow = mode != "reading" || textView.visibleRect.maxY >= textView.bounds.maxY - 30
+        textView.textStorage?.setAttributedString(output)
+        if follow { scrollToBottom() }
     }
 
     func showWindow() {

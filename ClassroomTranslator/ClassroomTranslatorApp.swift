@@ -5,6 +5,8 @@ import SwiftUI
 struct ClassroomTranslatorApp: App {
     @State private var historyStore = HistoryStore()
 
+    @State private var modelManager = TranslationManager()
+
     init() {
         Self.applyAppLanguage()
     }
@@ -26,7 +28,8 @@ struct ClassroomTranslatorApp: App {
         .defaultSize(width: 700, height: 500)
 
         Settings {
-            SettingsView()
+            SettingsView(translationManager: modelManager)
+                .modifier(TranslationSessionCompat(manager: modelManager))
         }
     }
 }

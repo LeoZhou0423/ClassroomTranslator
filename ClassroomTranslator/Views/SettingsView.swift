@@ -1,4 +1,5 @@
 import SwiftUI
+import Speech
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
@@ -14,8 +15,11 @@ struct SettingsView: View {
     @AppStorage("autoScroll") private var autoScroll: Bool = true
     @AppStorage("appLanguage") private var appLanguage: String = "zh-Hans"
     
-    @State private var isDownloadingAll = false
-    @State private var downloadProgress = ""
+    @AppStorage("localOnly") private var localOnly = true
+    @AppStorage("archive") private var archive = false
+    @AppStorage("clickThrough") private var clickThrough = false
+    @AppStorage("overlayLocked") private var locked = false
+    @AppStorage("overlayMode") private var overlayMode = "bilingual"
     
     /// English accent options
     private let englishAccents: [(name: String, code: String)] = [
@@ -118,41 +122,28 @@ struct SettingsView: View {
                 }
                 
                 Section("Speech Recognition - Teacher's Accent") {
-                    Text("Auto mode tries all English accents while recording")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    
-                    Picker("English Accent", selection: $recognitionLanguage) {
-                        ForEach(englishAccents, id: \.code) { accent in
+                    Picker("默认识别语言", selection: $recognitionLanguage) {
+                        ForEach(englishAccents + otherLanguages, id: \.code) { accent in
                             Text(accent.name).tag(accent.code)
                         }
                     }
-                    
-                    if recognitionLanguage == "auto" {
-                        Button(action: downloadAllSpeechModels) {
-                            HStack {
-                                if isDownloadingAll { ProgressView().controlSize(.small) }
-                                Text(isDownloadingAll ? downloadProgress : "Download All English Models")
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(isDownloadingAll)
-                    }
+                    Text("自动模式使用单路识别，识别到的教师口音将在本课程下次启动时应用。")
+                    Toggle("仅使用设备端语音识别", isOn: $localOnly)
+                    Text(localOnly ? "当前语言不支持本地识别时会停止启动。" : "系统可能将课堂音频发送至 Apple 进行识别。")
+                    Toggle("保存本机回听音频", isOn: $archive)
+                    Text("请先获得录音许可。音频存入本机应用支持目录，可在课堂详情删除。")
                 }
-                
-                Section("Other Languages") {
-                    Text("Or select if teacher speaks another language")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                    
-                    Picker("Language", selection: $recognitionLanguage) {
-                        ForEach(otherLanguages, id: \.code) { lang in
-                            Text(lang.name).tag(lang.code)
-                        }
+                Section("悬浮字幕") {
+                    Picker("内容", selection: $overlayMode) {
+                        Text("精简").tag("compact")
+                        Text("双语").tag("bilingual")
+                        Text("阅读").tag("reading")
                     }
+                    Toggle("锁定位置", isOn: $locked)
+                    Toggle("鼠标穿透", isOn: $clickThrough)
                 }
-                
                 Section("Translation") {
+                    if #unavailable(macOS 15) { Text("本系统仅支持原文转写。系统翻译需要 macOS 15 或更高版本。") }
                     Picker("Target Language", selection: $translationTarget) {
                         Text("中文 (Simplified)").tag("zh-Hans")
                         Text("中文 (Traditional)").tag("zh-Hant")
@@ -163,7 +154,7 @@ struct SettingsView: View {
                         Text("Türkçe").tag("tr-TR")
                     }
                     
-                    if let manager = translationManager {
+                    if #available(macOS 15, *), let manager = translationManager {
                         HStack {
                             Text("Model Status")
                             Spacer()
@@ -209,14 +200,14 @@ struct SettingsView: View {
                     HStack {
                         Text("Speech Engine")
                         Spacer()
-                        Text("Apple SpeechAnalyzer")
+                        Text("Apple SFSpeechRecognizer")
                             .foregroundColor(.secondary)
                     }
                     
                     HStack {
                         Text("Supported Accents")
                         Spacer()
-                        Text("\(englishAccents.count) accents")
+                        Text("\(SFSpeechRecognizer.supportedLocales().filter { $0.language.languageCode?.identifier == "en" }.count) accents")
                             .foregroundColor(.secondary)
                     }
                 }
@@ -231,28 +222,10 @@ struct SettingsView: View {
     
     private func modelStatusText(_ ready: Bool?) -> String {
         if ready == true { return String(localized: "Ready") }
-        if ready == false { return String(localized: "Not downloaded") }
+        if ready == false { return "暂不可用，请检查语言包或重试" }
         return String(localized: "Checking…")
     }
     
-    private func downloadAllSpeechModels() {
-        isDownloadingAll = true
-        downloadProgress = "Preparing…"
-        Task {
-            // 先请求权限
-            let sm = SpeechManager()
-            _ = await sm.requestSpeechPermission()
-            _ = await sm.requestMicPermission()
-            
-            downloadProgress = "Downloading models…"
-            let result = await sm.downloadAllEnglishModels()
-            downloadProgress = "\(result.ready)/\(result.total) models ready."
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            isDownloadingAll = false
-            downloadProgress = ""
-        }
-    }
-
     private func startModelDownload(_ manager: TranslationManager) {
         // 会话缺失时：先失效重来一份，等系统重新下发，再下载
         guard manager.hasSession else {

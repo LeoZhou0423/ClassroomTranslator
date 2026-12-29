@@ -7,7 +7,6 @@ import AVFoundation
 final class AudioEngineDriver {
     private let queue = DispatchQueue(label: "com.classroomtranslator.audioEngine")
     private var _tapInstalled = false
-    private var pump: ((AVAudioPCMBuffer) -> Void)?
     private let _engine = AVAudioEngine()
 
     /// 供外部监听配置变化（设备切换/睡眠/插拔），只读取引擎对象本身
@@ -28,15 +27,18 @@ final class AudioEngineDriver {
                     guard nativeFormat.sampleRate > 0, nativeFormat.channelCount > 0 else {
                         throw AudioEngineError.formatUnavailable
                     }
-                    self._engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nativeFormat) { [weak self] buffer, _ in
-                        self?.pump?(buffer)
+                    self._engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: nativeFormat) { buffer, _ in
+                        pump(buffer)
                     }
                     self._tapInstalled = true
-                    self.pump = pump
                     self._engine.prepare()
                     try self._engine.start()
                     cont.resume(returning: ())
                 } catch {
+                    if self._tapInstalled {
+                        self._engine.inputNode.removeTap(onBus: 0)
+                        self._tapInstalled = false
+                    }
                     cont.resume(throwing: error)
                 }
             }
@@ -46,12 +48,17 @@ final class AudioEngineDriver {
     /// 异步收尾：停引擎、摘 tap、清回调。不等待，绝不阻塞调用方。
     func stop() {
         queue.async {
-            self.pump = nil
             if self._engine.isRunning { self._engine.stop() }
             if self._tapInstalled {
                 self._engine.inputNode.removeTap(onBus: 0)
                 self._tapInstalled = false
             }
+        }
+    }
+
+    func drained() async {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
         }
     }
 

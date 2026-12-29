@@ -24,7 +24,10 @@ struct ExportManager {
             \(record.bilingualTranscript)
             """
             
-            try? content.write(to: url, atomically: true, encoding: .utf8)
+            do {
+                try content.write(to: url, atomically: true, encoding: .utf8)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch { NSAlert(error: error).runModal() }
         }
     }
     
@@ -60,7 +63,10 @@ struct ExportManager {
                 """
             }
             
-            try? content.write(to: url, atomically: true, encoding: .utf8)
+            do {
+                try content.write(to: url, atomically: true, encoding: .utf8)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } catch { NSAlert(error: error).runModal() }
         }
     }
     

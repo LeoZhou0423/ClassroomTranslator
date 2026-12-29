@@ -1,470 +1,220 @@
 import SwiftUI
-
-// MARK: - Segment Model
-
-private struct Segment: Identifiable, Hashable {
-    let id = UUID()
-    let english: String
-    let chinese: String
-}
-
-// MARK: - RecordingView (Parent)
+import Speech
+import AVFoundation
 
 @MainActor
 struct RecordingView: View {
-    @Environment(HistoryStore.self) private var historyStore
+    @Environment(HistoryStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let course: Course
-
-    @State private var speechManager = SpeechManager()
-    @State private var translationManager = TranslationManager()
-    @State private var subtitleWindowController: SubtitleWindowController?
-    @State private var isRecording = false
-    @State private var isPaused = false
-    @State private var isPreparing = false
-    @State private var prepareGeneration = 0
-    @State private var statusMessage = ""
-    @State private var segments: [Segment] = []
-    @State private var lastFinalizedFullText = ""
-    @State private var currentPartialNew = ""
-    @State private var showHistory = false
-    @State private var showSettings = false
-    @State private var currentAccentCode = "en-GB"
-    @State private var isOverlayVisible = false
+    let course: Course?
+    var existing: TranscriptRecord? = nil
+    var immediate = false
+    @State private var session = RecordingSession()
+    @State private var choice = "auto"
+    @State private var initialized = false
+    @State private var settings = false
+    @State private var history = false
+    @State private var following = true
+    @State private var unseen = 0
+    @State private var frozen = false
+    @State private var anchorCount = 0
+    @AppStorage("translationTarget") private var target = "zh-Hans"
+    @AppStorage("recognitionLanguage") private var defaultLocale = "auto"
+    @AppStorage("localOnly") private var localOnly = true
+    @AppStorage("archive") private var archive = false
+    @AppStorage("autoScroll") private var autoScroll = true
+    @AppStorage("fontSize") private var fontSize = 16.0
+    @AppStorage("readingMode") private var readingMode = "bilingual"
+    private var locale: String { SpeechManager.resolved(choice, preferred: course?.preferredLocale) }
+    private var phase: RecordingSessionState.Phase { session.state.phase }
 
     var body: some View {
         VStack(spacing: 0) {
-            HeaderBarView(
-                courseName: course.name,
-                currentAccentCode: $currentAccentCode,
-                isRecording: isRecording,
-                isPaused: isPaused,
-                isPreparing: isPreparing,
-                onStop: stopAndDismiss,
-                onHistory: { showHistory = true },
-                onSettings: { showSettings = true }
-            )
+            HStack {
+                Button(action: finish) { Image(systemName: "chevron.left") }.help("结束并返回")
+                Text(course?.name ?? "快速录音").font(.headline).lineLimit(1)
+                Spacer()
+                Picker("识别", selection: $choice) {
+                    Text("自动 · 英语").tag("auto")
+                    ForEach(availableLanguages, id: \.self) { code in
+                        Text(Locale.current.localizedString(forIdentifier: code) ?? code).tag(code)
+                    }
+                }.frame(maxWidth: 210).disabled(session.record != nil)
+                Button { history = true } label: { Image(systemName: "clock") }.help("历史记录")
+                Button { settings = true } label: { Image(systemName: "gear") }.help("设置")
+            }.padding()
             Divider()
-            MainContentView(
-                segments: segments,
-                currentPartialNew: currentPartialNew
-            )
+            HStack {
+                Text(localOnly ? "仅设备端识别" : "允许 Apple 联网识别")
+                Text(session.record?.sourceLocale ?? locale)
+                Text("→ \(session.record?.targetLocale ?? target)")
+                Spacer()
+                if !session.pending.isEmpty { Text("待译 \(session.pending.count) 句") }
+                if session.record != nil, let date = store.lastSaved {
+                    Text("保存于 \(date.formatted(date: .omitted, time: .standard))")
+                }
+            }.font(.caption).foregroundStyle(.secondary).padding(.horizontal).padding(.vertical, 6)
+            if #unavailable(macOS 15) { Text("本系统仅支持转写。系统翻译需要 macOS 15 或更高版本。") }
+            if phase == .idle {
+                VStack(spacing: 10) {
+                    Text(AVCaptureDevice.default(for: .audio)?.localizedName ?? "未检测到麦克风")
+                    Text(SFSpeechRecognizer(locale: Locale(identifier: locale))?.supportsOnDeviceRecognition == true
+                         ? "支持设备端识别" : "当前语言的设备端识别不可用")
+                    Toggle("保存本机音频以供回听", isOn: $archive)
+                    Text("请先获得录音许可。").font(.caption)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                feed
+            }
+            if !session.message.isEmpty { Text(session.message).font(.callout).textSelection(.enabled) }
+            if !session.audioError.isEmpty { Text(session.audioError).foregroundStyle(.orange) }
+            if !session.translation.lastErrorMessage.isEmpty { Text(session.translation.lastErrorMessage).font(.caption) }
+            if let issue = store.issue {
+                HStack {
+                    Text(issue).foregroundStyle(.red)
+                    Button("重试保存") { store.save(refresh: true) }
+                    if let record = session.record { Button("导出") { ExportManager.exportSingle(record: record) } }
+                }
+            }
             Divider()
-            ControlBarView(
-                isOverlayVisible: isOverlayVisible,
-                statusMessage: statusMessage,
-                isRecording: isRecording,
-                isPreparing: isPreparing,
-                isPaused: isPaused,
-                onToggleOverlay: toggleOverlay,
-                onStart: startRecording,
-                onPause: pauseRecording,
-                onResume: resumeRecording,
-                onEnd: endRecording
-            )
+            controls
         }
-        .frame(minWidth: 400, minHeight: 300)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .frame(minWidth: 640, minHeight: 400)
+        .navigationBarBackButtonHidden(true)
+        .modifier(TranslationSessionCompat(manager: session.translation,
+                                           sourceLanguage: session.record == nil ? locale : session.locale,
+                                           targetLanguage: session.record == nil ? target : session.target))
         .onAppear {
-            Task { @MainActor in
-                currentAccentCode = course.accentCode
-                speechManager.switchLanguage(to: course.accentCode)
-                setupCallbacks()
-            }
+            guard !initialized else { return }
+            initialized = true
+            choice = existing?.sourceLocale ?? course?.accentCode ?? defaultLocale
+            following = autoScroll
+            if immediate { start() }
         }
-        .sheet(isPresented: $showHistory) { HistoryView() }
-        .sheet(isPresented: $showSettings) { SettingsView(translationManager: translationManager) }
-        .modifier(TranslationSessionCompat(manager: translationManager))
+        .onDisappear {
+            let active = session
+            Task { _ = await active.finish(interrupted: true) }
+            active.overlay?.hideWindow()
+        }
+        .sheet(isPresented: $settings, onDismiss: { session.refreshOverlay() }) {
+            SettingsView(translationManager: session.translation)
+        }
+        .sheet(isPresented: $history) { HistoryView() }
     }
 
-    // MARK: - Actions
-
-    private func stopAndDismiss() {
-        if isRecording || isPaused {
-            speechManager.stopRecording()
-            historyStore.stopCurrentRecord()
-            isRecording = false
-            isPaused = false
-        }
-        dismiss()
+    private var availableLanguages: [String] {
+        var codes = Set(SFSpeechRecognizer.supportedLocales().map { $0.identifier.replacingOccurrences(of: "_", with: "-") })
+        if choice != "auto" { codes.insert(choice) }
+        return codes.sorted()
     }
 
-    private func setupCallbacks() {
-        speechManager.onRecordingInterrupted = {
-            Task { @MainActor in
-                isRecording = false
-                isPaused = false
-                statusMessage = String(localized: "Recording was interrupted. Tap Start to resume.")
-            }
-        }
-        speechManager.onLanguageModelStatusChanged = { message in
-            Task { @MainActor in
-                statusMessage = message
-            }
-        }
-        speechManager.onSegmentRecognized = { fullText, isFinal in
-            Task { @MainActor in
-                if isFinal {
-                    let newEnglish = self.extractNewSentence(fullText: fullText)
-                    self.lastFinalizedFullText = fullText
-                    guard !newEnglish.trimmingCharacters(in: .whitespaces).isEmpty else {
-                        self.currentPartialNew = ""
-                        return
-                    }
-                    let punctuated = await PunctuationService.punctuate(newEnglish)
-                    let translated = await self.translationManager.translate(punctuated)
-                    let trimmed = punctuated.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if self.segments.last?.english != trimmed {
-                        self.segments.append(Segment(english: trimmed, chinese: translated))
-                        self.historyStore.addSegmentIfNew(TranscriptSegment(original: trimmed, translated: translated))
-                        self.subtitleWindowController?.appendSegment(original: trimmed, translated: translated)
-                    }
-                    self.currentPartialNew = ""
-                } else {
-                    let newPart = self.extractNewSentence(fullText: fullText)
-                    guard newPart != self.currentPartialNew else { return }
-                    self.currentPartialNew = newPart
-                    self.subtitleWindowController?.updateCurrentText(newPart)
-                }
-            }
-        }
-    }
-
-    private func extractNewSentence(fullText: String) -> String {
-        guard !lastFinalizedFullText.isEmpty else { return fullText }
-        if fullText.hasPrefix(lastFinalizedFullText) {
-            return String(fullText.dropFirst(lastFinalizedFullText.count)).trimmingCharacters(in: .whitespaces)
-        }
-        let maxCheck = min(lastFinalizedFullText.count, fullText.count, 100)
-        guard maxCheck >= 1 else { return fullText }
-        for offset in (1...maxCheck).reversed() {
-            let suffix = String(lastFinalizedFullText.suffix(offset))
-            if fullText.hasPrefix(suffix) {
-                return String(fullText.dropFirst(suffix.count)).trimmingCharacters(in: .whitespaces)
-            }
-        }
-        return fullText
-    }
-
-    private func startRecording() {
-        prepareGeneration += 1
-        let generation = prepareGeneration
-        isPreparing = true
-        Task {
-            defer { if generation == prepareGeneration { isPreparing = false } }
-            statusMessage = String(localized: "Requesting speech recognition permission…")
-            let speechErr = await runStep(timeoutMessage: String(localized: "Speech recognition permission timed out.")) {
-                guard await speechManager.requestSpeechPermission() else { throw SpeechError.permissionDeniedSpeech }
-            }
-            guard generation == prepareGeneration else { return }
-            if let speechErr {
-                statusMessage = Self.message(for: speechErr, fallback: String(localized: "Speech recognition permission was denied."))
-                return
-            }
-            statusMessage = String(localized: "Requesting microphone permission…")
-            let micErr = await runStep(timeoutMessage: String(localized: "Microphone permission timed out.")) {
-                guard await speechManager.requestMicPermission() else { throw SpeechError.permissionDeniedMic }
-            }
-            guard generation == prepareGeneration else { return }
-            if let micErr {
-                statusMessage = Self.message(for: micErr, fallback: String(localized: "Microphone permission was denied."))
-                return
-            }
-            if currentAccentCode == "auto" {
-                statusMessage = String(localized: "Detecting accent…")
-                let detectErr = await runStep(timeoutSeconds: 30, timeoutMessage: String(localized: "Accent detection timed out.")) {
-                    try await speechManager.startAutoDetectRecording()
-                }
-                guard generation == prepareGeneration else { return }
-                if let detectErr {
-                    statusMessage = Self.message(for: detectErr, fallback: String(localized: "Failed to start recording."))
-                } else {
-                    let detected = speechManager.currentLanguageCode
-                    let allAccents = HeaderBarView.allAccents
-                    currentAccentCode = allAccents.contains(where: { $0.code == detected }) ? detected : "auto"
-                    historyStore.startNewRecord(in: course)
-                    statusMessage = ""
-                    isRecording = true
-                    isPaused = false
-                }
-            } else {
-                statusMessage = String(localized: "Starting recording…")
-                let startErr = await runStep(timeoutSeconds: 20, timeoutMessage: String(localized: "Recording took too long to start.")) {
-                    try await speechManager.startRecording()
-                }
-                guard generation == prepareGeneration else { return }
-                if let startErr {
-                    statusMessage = Self.message(for: startErr, fallback: String(localized: "Failed to start recording."))
-                } else {
-                    historyStore.startNewRecord(in: course)
-                    statusMessage = ""
-                    isRecording = true
-                    isPaused = false
-                }
-            }
-        }
-    }
-
-    private func pauseRecording() {
-        speechManager.stopRecording()
-        isRecording = false
-        isPaused = true
-        statusMessage = String(localized: "Recording paused")
-    }
-
-    private func resumeRecording() {
-        prepareGeneration += 1
-        let generation = prepareGeneration
-        isPreparing = true
-        Task {
-            defer { if generation == prepareGeneration { isPreparing = false } }
-            statusMessage = String(localized: "Starting recording…")
-            let startErr = await runStep(timeoutSeconds: 20, timeoutMessage: String(localized: "Recording took too long to start.")) {
-                try await speechManager.startRecording()
-            }
-            guard generation == prepareGeneration else { return }
-            if let startErr {
-                statusMessage = Self.message(for: startErr, fallback: String(localized: "Failed to start recording."))
-            } else {
-                statusMessage = ""
-                isRecording = true
-                isPaused = false
-            }
-        }
-    }
-
-    private func endRecording() {
-        let pendingPartial = currentPartialNew.trimmingCharacters(in: .whitespacesAndNewlines)
-        if speechManager.currentLanguageCode == "auto-detect" {
-            speechManager.stopAutoDetectRecording()
-        } else {
-            speechManager.stopRecording()
-        }
-        historyStore.stopCurrentRecord()
-        isRecording = false
-        isPaused = false
-        currentPartialNew = ""
-        lastFinalizedFullText = ""
-        if pendingPartial.isEmpty {
-            dismiss()
-        } else {
-            Task { @MainActor in
-                let translated = await translationManager.translate(pendingPartial)
-                if segments.last?.english != pendingPartial {
-                    segments.append(Segment(english: pendingPartial, chinese: translated))
-                    historyStore.addSegmentIfNew(TranscriptSegment(original: pendingPartial, translated: translated))
-                    subtitleWindowController?.appendSegment(original: pendingPartial, translated: translated)
-                }
-                await Task.yield()
-                dismiss()
-            }
-        }
-    }
-
-    private func toggleOverlay() {
-        DispatchQueue.main.async { [self] in
-            if subtitleWindowController == nil {
-                subtitleWindowController = SubtitleWindowController()
-            }
-            if subtitleWindowController?.window?.isVisible == true {
-                subtitleWindowController?.hideWindow()
-                isOverlayVisible = false
-            } else {
-                DispatchQueue.main.async {
-                    self.subtitleWindowController?.showWindow()
-                    self.isOverlayVisible = true
-                }
-            }
-        }
-    }
-
-    private static func message(for error: Error, fallback: String) -> String {
-        (error as? SpeechError)?.errorDescription ?? fallback
-    }
-
-    private func runStep(timeoutSeconds: UInt64 = 25, timeoutMessage: String, operation: () async throws -> Void) async -> Error? {
-        let watchdog = Task {
-            try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-            if !Task.isCancelled {
-                statusMessage = timeoutMessage
-                isPreparing = false
-            }
-        }
-        do {
-            try await operation()
-            watchdog.cancel()
-            return nil
-        } catch {
-            watchdog.cancel()
-            return error
-        }
-    }
-}
-
-// MARK: - HeaderBarView (独立 view graph)
-
-private struct HeaderBarView: View {
-    let courseName: String
-    @Binding var currentAccentCode: String
-    let isRecording: Bool
-    let isPaused: Bool
-    let isPreparing: Bool
-    let onStop: () -> Void
-    let onHistory: () -> Void
-    let onSettings: () -> Void
-
-    static let allAccents: [(name: String, code: String)] = [
-        ("Auto (detect while recording)", "auto"),
-        ("American", "en-US"), ("British", "en-GB"), ("Australian", "en-AU"),
-        ("New Zealand", "en-NZ"), ("Irish", "en-IE"), ("South African", "en-ZA"),
-        ("Canadian", "en-CA"), ("Indian", "en-IN"), ("Chinese", "zh-Hans"),
-        ("Japanese", "ja-JP"), ("Korean", "ko-KR"),
-    ]
-
-    var body: some View {
-        HStack {
-            Button(action: onStop) {
-                Image(systemName: "chevron.left")
-            }
-            .buttonStyle(.borderless)
-            Text(courseName).font(.headline)
-            Picker("Accent", selection: $currentAccentCode) {
-                ForEach(Self.allAccents, id: \.code) { accent in
-                    Text(LocalizedStringKey(accent.name)).tag(accent.code)
-                }
-            }
-            .pickerStyle(.menu)
-            .frame(width: 200)
-            .disabled(isRecording || isPaused || isPreparing)
-            Spacer()
-            Button(action: onHistory) { Label("History", systemImage: "clock") }.buttonStyle(.borderless)
-            Button(action: onSettings) { Label("Settings", systemImage: "gear") }.buttonStyle(.borderless)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-    }
-}
-
-// MARK: - MainContentView (独立 view graph)
-
-private struct MainContentView: View {
-    let segments: [Segment]
-    let currentPartialNew: String
-
-    var body: some View {
-        VStack(spacing: 16) {
-            if segments.isEmpty && currentPartialNew.isEmpty {
-                EmptyStateView()
-            } else {
-                TranscriptView(segments: segments, currentPartialNew: currentPartialNew)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding()
-    }
-}
-
-// MARK: - EmptyStateView (独立 view graph)
-
-private struct EmptyStateView: View {
-    var body: some View {
-        VStack(spacing: 20) {
-            Image(systemName: "mic.circle").font(.system(size: 60)).foregroundColor(.secondary)
-            Text("Ready to Listen").font(.title2).foregroundColor(.secondary)
-            Text("Click Start to begin recording").font(.subheadline).foregroundColor(.secondary)
-        }
-    }
-}
-
-// MARK: - TranscriptView (独立 view graph)
-
-private struct TranscriptView: View {
-    let segments: [Segment]
-    let currentPartialNew: String
-    @AppStorage("autoScroll") private var autoScroll: Bool = true
-
-    var body: some View {
+    private var feed: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(segments) { seg in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(seg.english)
-                                .font(.system(size: 14, weight: .medium))
-                            Text(seg.chinese)
-                                .font(.system(size: 14))
-                                .foregroundColor(.blue)
-                        }
-                        .padding(10)
-                        .background(Color(nsColor: .controlBackgroundColor))
-                        .cornerRadius(8)
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(session.rows.prefix(frozen ? anchorCount : session.rows.count)) { row in
+                        HStack(alignment: .top) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                if readingMode != "translated" || row.translated.isEmpty { Text(row.original).font(.system(size: fontSize)) }
+                                if !row.translated.isEmpty && readingMode != "original" {
+                                    Text(row.translated).font(.system(size: fontSize + 1)).foregroundStyle(Color.accentColor)
+                                } else if row.translated.isEmpty && !session.pending.contains(row.id) {
+                                    Button(row.isFinal ? "未翻译 · 重试" : "未定稿 · 确认并翻译") { session.retry(row) }.font(.caption)
+                                }
+                            }.textSelection(.enabled)
+                            Spacer()
+                            Button { session.star(row.id) } label: {
+                                Image(systemName: row.starred == true ? "star.fill" : "star")
+                            }.buttonStyle(.plain).help("标记重点")
+                        }.id(row.id)
                     }
-                    if !currentPartialNew.isEmpty {
-                        Text(currentPartialNew)
-                            .font(.system(size: 14, weight: .regular))
-                            .foregroundColor(.secondary)
-                            .padding(10)
-                            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
-                            .cornerRadius(8)
-                            .id("current")
-                    }
-                }
-                .padding()
+                    if !frozen { Text(session.draft).foregroundStyle(.secondary) }
+                    Color.clear.frame(height: 1).id("tail")
+                }.padding()
             }
-            .onChange(of: segments.count) { _, _ in
-                guard autoScroll, let lastID = segments.last?.id else { return }
-                Task { @MainActor in
-                    proxy.scrollTo(lastID, anchor: .bottom)
+            .background(ScrollIntent { following = false })
+            .onChange(of: session.rows.count) { old, count in
+                if following && !frozen { proxy.scrollTo("tail", anchor: .bottom) }
+                else { unseen += max(0, count - old) }
+            }
+            .onChange(of: session.draft) { _, _ in
+                if following && !frozen { proxy.scrollTo("tail", anchor: .bottom) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !following || frozen {
+                    Button("回到实时 · 新增 \(unseen) 句") {
+                        frozen = false
+                        following = true
+                        unseen = 0
+                        Task { @MainActor in await Task.yield(); proxy.scrollTo("tail", anchor: .bottom) }
+                    }.buttonStyle(.borderedProminent).padding()
                 }
             }
         }
+    }
+
+    private var controls: some View {
+        HStack {
+            Button { session.toggleOverlay() } label: { Image(systemName: "rectangle.on.rectangle") }.help("悬浮字幕")
+            Picker("显示", selection: $readingMode) {
+                Text("双语").tag("bilingual")
+                Text("译文优先").tag("translated")
+                Text("原文").tag("original")
+            }.labelsHidden().frame(width: 110)
+            Button {
+                anchorCount = session.rows.count
+                frozen.toggle()
+                following = !frozen
+            } label: { Image(systemName: frozen ? "lock.fill" : "lock.open") }.help("冻结阅读位置")
+            Button { if let row = session.rows.last { session.star(row.id) } } label: {
+                Image(systemName: "star")
+            }.keyboardShortcut("m", modifiers: [.command, .shift]).help("标记最新一句")
+            Spacer()
+            if phase == .recording {
+                ProgressView(value: Double(min(1, session.level * 4))).frame(width: 45)
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Text(Duration.seconds(session.elapsed).formatted(.time(pattern: .hourMinuteSecond))).monospacedDigit()
+            }
+            if phase == .starting {
+                ProgressView().controlSize(.small)
+                Button("取消") { finish() }
+            } else {
+                if phase == .recording {
+                    Button("暂停") { Task { await session.pause() } }
+                } else {
+                    Button(phase == .idle ? "开始录音" : "继续录音") { start() }.buttonStyle(.borderedProminent)
+                }
+                if session.record != nil { Button("结束", role: .destructive, action: finish) }
+            }
+        }.padding(12).disabled(session.closing)
+    }
+
+    private func start() {
+        session.start(store: store, course: course, existing: existing, choice: choice,
+                      target: existing?.targetLocale ?? target, archive: archive, localOnly: localOnly)
+    }
+
+    private func finish() {
+        Task { if await session.finish() { dismiss() } }
     }
 }
 
-// MARK: - ControlBarView (独立 view graph)
-
-private struct ControlBarView: View {
-    let isOverlayVisible: Bool
-    let statusMessage: String
-    let isRecording: Bool
-    let isPreparing: Bool
-    let isPaused: Bool
-    let onToggleOverlay: () -> Void
-    let onStart: () -> Void
-    let onPause: () -> Void
-    let onResume: () -> Void
-    let onEnd: () -> Void
-
-    var body: some View {
-        HStack(spacing: 16) {
-            Button(action: onToggleOverlay) {
-                Image(systemName: isOverlayVisible ? "eye.slash" : "eye")
-                Text(isOverlayVisible ? "Hide Overlay" : "Show Overlay")
-            }
-            .buttonStyle(.bordered)
-            if !statusMessage.isEmpty {
-                Text(statusMessage).font(.caption).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
-            }
-            Spacer()
-            if isRecording {
-                Button(action: onPause) { Label("Pause", systemImage: "pause.fill") }
-                    .buttonStyle(.bordered).controlSize(.large)
-                Button(action: onEnd) { Label("End Session", systemImage: "stop.fill") }
-                    .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
-            } else if isPreparing {
-                ProgressView().controlSize(.small)
-                Text("Preparing…").foregroundColor(.secondary)
-            } else if isPaused {
-                Button(action: onResume) { Label("Resume", systemImage: "mic.fill") }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-                Button(action: onEnd) { Label("End Session", systemImage: "stop.fill") }
-                    .buttonStyle(.borderedProminent).tint(.red).controlSize(.large)
-            } else {
-                Button(action: onStart) { Label("Start", systemImage: "mic.fill") }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+private struct ScrollIntent: NSViewRepresentable {
+    let moved: () -> Void
+    final class MonitorView: NSView {
+        var monitor: Any?
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     }
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDragged]) { [weak view] event in
+            if let view, view.window === event.window, view.bounds.contains(view.convert(event.locationInWindow, from: nil)) {
+                moved()
+            }
+            return event
+        }
+        return view
+    }
+    func updateNSView(_ nsView: MonitorView, context: Context) {}
 }

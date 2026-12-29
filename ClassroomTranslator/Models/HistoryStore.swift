@@ -2,124 +2,153 @@ import Foundation
 import SwiftData
 import SwiftUI
 
-@MainActor
-@Observable
+@MainActor @Observable
 final class HistoryStore {
-    var courses: [Course] = []
-    var records: [TranscriptRecord] = []
-    var currentRecord: TranscriptRecord?
-    private var modelContainer: ModelContainer?
-    private var modelContext: ModelContext?
-    /// 防止 save() → fetchRecords() 同步通知观察者导致布局重入
-    private var isSaving = false
+    private(set) var allCourses: [Course] = []
+    private(set) var allRecords: [TranscriptRecord] = []
+    var courses: [Course] { allCourses.filter { $0.trashedAt == nil } }
+    var records: [TranscriptRecord] { allRecords.filter { $0.trashedAt == nil } }
+    var issue: String?
+    var lastSaved: Date?
+    private(set) var activeID: UUID?
+    private var container: ModelContainer?
+    private var context: ModelContext? { container?.mainContext }
+    @ObservationIgnored private var index: [UUID: CaptionEntry] = [:]
+    @ObservationIgnored private var flush: Task<Void, Never>?
 
-    init() {
-        setupContainer()
-    }
-
-    private func setupContainer() {
-        let config = ModelConfiguration(isStoredInMemoryOnly: false)
+    init(memoryOnly: Bool = false) {
         do {
-            modelContainer = try ModelContainer(for: Course.self, TranscriptRecord.self, configurations: config)
-            modelContext = modelContainer?.mainContext
-            fetchCourses()
-            fetchRecords()
-        } catch {
-            print("Failed to setup model container: \(error)")
-        }
+            container = try ModelContainer(for: Course.self, TranscriptRecord.self, CaptionEntry.self,
+                configurations: ModelConfiguration(isStoredInMemoryOnly: memoryOnly))
+            try reload()
+        } catch { issue = "无法打开课堂库，原数据已保留。\(error.localizedDescription)" }
     }
 
-    // MARK: - Course
-
-    func fetchCourses() {
-        let descriptor = FetchDescriptor<Course>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)])
-        do {
-            courses = try modelContext?.fetch(descriptor) ?? []
-        } catch {
-            print("Failed to fetch courses: \(error)")
-        }
-    }
-
-    func addCourse(_ course: Course) {
-        modelContext?.insert(course)
-        save()
-    }
-
-    func deleteCourse(_ course: Course) {
-        modelContext?.delete(course)
-        courses.removeAll { $0.id == course.id }
-        save()
-    }
-
-    // MARK: - Record
-
-    func fetchRecords() {
-        let descriptor = FetchDescriptor<TranscriptRecord>(sortBy: [SortDescriptor(\.date, order: .reverse)])
-        do {
-            records = try modelContext?.fetch(descriptor) ?? []
-        } catch {
-            print("Failed to fetch records: \(error)")
-        }
+    private func reload() throws {
+        guard let context else { throw CocoaError(.fileReadUnknown) }
+        allCourses = try context.fetch(FetchDescriptor<Course>(sortBy: [SortDescriptor(\.createdAt, order: .reverse)]))
+        allRecords = try context.fetch(FetchDescriptor<TranscriptRecord>(sortBy: [SortDescriptor(\.date, order: .reverse)]))
     }
 
     func recordsForCourse(_ course: Course) -> [TranscriptRecord] {
         records.filter { $0.course?.id == course.id }
     }
 
-    func startNewRecord(in course: Course, title: String = "") {
-        if let existing = recordsForCourse(course).first {
-            currentRecord = existing
+    @discardableResult
+    func save(refresh: Bool = false) -> Bool {
+        flush?.cancel()
+        flush = nil
+        do {
+            guard let context else { throw CocoaError(.fileWriteUnknown) }
+            try context.save()
+            if refresh { try reload() }
+            lastSaved = Date()
+            issue = nil
+            return true
+        } catch {
+            issue = "尚未保存，请重试或先导出。\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func checkpoint() {
+        guard flush == nil else { return }
+        flush = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            self?.save()
+        }
+    }
+
+    @discardableResult
+    func addCourse(_ course: Course) -> Bool {
+        context?.insert(course)
+        return save(refresh: true)
+    }
+
+    func deleteCourse(_ course: Course, keepRecords: Bool = false) {
+        guard !course.records.contains(where: { $0.id == activeID }) else {
+            issue = "请先结束本课程的录音。"
             return
         }
-        let record = TranscriptRecord(date: Date(), title: title.isEmpty ? formatTitle(Date()) : title)
-        record.course = course
-        currentRecord = record
-        modelContext?.insert(record)
+        let date = Date()
+        course.trashedAt = date
+        for row in Array(course.records) {
+            if keepRecords { row.course = nil }
+            else if row.trashedAt == nil { row.trashedAt = date }
+        }
         save()
     }
 
-    func addSegmentIfNew(_ segment: TranscriptSegment) {
-        guard let record = currentRecord else { return }
-        var segs = record.segments
-        if let last = segs.last, last.original == segment.original { return }
-        segs.append(segment)
-        record.segments = segs
-        record.duration = Date().timeIntervalSince(record.date)
-        // 延迟到下一个 runloop，避免 save() → fetchRecords() 同步通知
-        // 观察者导致布局期间 view graph invalidation
-        Task { @MainActor in save() }
-    }
-
-    func addSegment(_ segment: TranscriptSegment) {
-        addSegmentIfNew(segment)
-    }
-
-    func stopCurrentRecord() {
-        currentRecord = nil
+    func restore(_ course: Course) {
+        for row in course.records where row.trashedAt == course.trashedAt { row.trashedAt = nil }
+        course.trashedAt = nil
         save()
     }
 
     func deleteRecord(_ record: TranscriptRecord) {
-        modelContext?.delete(record)
-        records.removeAll { $0.id == record.id }
+        guard record.id != activeID else { issue = "请先结束录音。"; return }
+        record.trashedAt = Date()
         save()
     }
 
-    func save() {
-        guard !isSaving else { return } // 防重入
-        isSaving = true
-        defer { isSaving = false }
-        try? modelContext?.save()
-        // 延迟 fetch，让当前布局完成
-        Task { @MainActor in
-            self.fetchCourses()
-            self.fetchRecords()
-        }
+    func restore(_ record: TranscriptRecord) {
+        if record.course?.trashedAt != nil { record.course = nil }
+        record.trashedAt = nil
+        save()
     }
 
-    private func formatTitle(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+    func purge(_ record: TranscriptRecord) {
+        guard record.trashedAt != nil, record.id != activeID else { return }
+        do {
+            try AudioArchive.remove(record.id)
+            context?.delete(record)
+            save(refresh: true)
+        } catch { issue = error.localizedDescription }
+    }
+
+    func begin(course: Course?, continuing existing: TranscriptRecord? = nil) -> TranscriptRecord? {
+        guard activeID == nil else { issue = "另一个窗口正在录音。"; return nil }
+        let record = existing ?? TranscriptRecord(title: (course?.name ?? "快速录音") + " · " + Date().formatted())
+        guard record.trashedAt == nil, course?.trashedAt == nil else { return nil }
+        do { try record.migrateLegacy() }
+        catch { issue = "记录损坏，已保留原始数据，无法继续追加。"; return nil }
+        if existing == nil {
+            record.course = course
+            context?.insert(record)
+        }
+        index.removeAll(keepingCapacity: true)
+        for row in record.entries { index[row.id] = row }
+        record.unfinished = true
+        guard save(refresh: true) else { return nil }
+        activeID = record.id
+        return record
+    }
+
+    func append(_ segment: TranscriptSegment, to record: TranscriptRecord) {
+        guard activeID == record.id, index[segment.id] == nil else { return }
+        let row = CaptionEntry(segment, position: index.count)
+        row.record = record
+        context?.insert(row)
+        index[row.id] = row
+        checkpoint()
+    }
+
+    func update(_ segment: TranscriptSegment, in record: TranscriptRecord) {
+        guard record.id == activeID, let row = index[segment.id], row.original == segment.original else { return }
+        row.translated = segment.translated
+        row.starred = segment.starred ?? false
+        row.isFinal = segment.isFinal
+        checkpoint()
+    }
+
+    @discardableResult
+    func finish(_ record: TranscriptRecord, elapsed: TimeInterval, interrupted: Bool = false) -> Bool {
+        guard activeID == record.id else { return false }
+        record.duration = elapsed
+        record.unfinished = interrupted
+        guard save() else { record.unfinished = true; return false }
+        activeID = nil
+        index.removeAll()
+        return true
     }
 }

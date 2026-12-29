@@ -6,7 +6,8 @@ struct NewCourseView: View {
     var onCreate: (Course) -> Void
 
     @State private var courseName = ""
-    @State private var accentCode = "auto"
+    @State private var accentCode = UserDefaults.standard.string(forKey: "recognitionLanguage") ?? "auto"
+    @State private var glossary = ""
     @State private var selectedDate = Date()
 
     private let accents: [(name: String, code: String)] = [
@@ -43,6 +44,7 @@ struct NewCourseView: View {
                 Section("Course Info") {
                     TextField("Course Name (e.g. MIT 6.034)", text: $courseName)
 
+                    TextField("课程术语，用逗号分隔", text: $glossary)
                     DatePicker("Date & Time", selection: $selectedDate,
                                displayedComponents: [.date, .hourAndMinute])
                 }
@@ -53,6 +55,7 @@ struct NewCourseView: View {
                         .foregroundColor(.secondary)
 
                     Picker("Accent", selection: $accentCode) {
+                        if !accents.contains(where: { $0.code == accentCode }) { Text(accentCode).tag(accentCode) }
                         ForEach(accents, id: \.code) { accent in
                             Text(LocalizedStringKey(accent.name)).tag(accent.code)
                         }
@@ -69,7 +72,7 @@ struct NewCourseView: View {
         let name = courseName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         let course = Course(name: name, accentCode: accentCode, createdAt: selectedDate)
-        historyStore.addCourse(course)
-        onCreate(course)
+        course.glossary = glossary
+        if historyStore.addCourse(course) { onCreate(course) }
     }
 }

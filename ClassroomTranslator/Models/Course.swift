@@ -11,6 +11,10 @@ final class Course {
     @Relationship(deleteRule: .cascade, inverse: \TranscriptRecord.course)
     var records: [TranscriptRecord]
 
+    var trashedAt: Date?
+    var preferredLocale: String?
+    var glossary: String?
+
     var accentName: String {
         let map: [String: String] = [
             "auto": "Auto",
