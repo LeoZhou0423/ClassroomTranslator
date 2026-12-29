@@ -107,4 +107,27 @@ final class PersistentStoreTests: XCTestCase {
         try file.read(into: input)
         XCTAssertEqual(input.floatChannelData![0][0], 0.2, accuracy: 0.0001)
     }
+
+    func testCaptureHandoffQueuesAudioInOrderAndUsesSampleTime() async throws {
+        let sink = CaptureSink(destination: nil, tee: nil) { _, error in XCTAssertNil(error) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+        input.frameLength = 1600
+        var delivered: [Int] = []
+        let consumer: (AVAudioPCMBuffer) -> Void = { block in
+            delivered.append(Int(block.floatChannelData![0][0]))
+        }
+        _ = await sink.switchRecipient(consumer)
+        for i in 0..<8 {
+            if i == 2 {
+                let cut = await sink.switchRecipient(nil)
+                XCTAssertEqual(cut, 0.2, accuracy: 0.0001)
+            }
+            if i == 6 { _ = await sink.switchRecipient(consumer) }
+            input.floatChannelData![0].update(repeating: Float(i), count: 1600)
+            sink.receive(input)
+        }
+        await sink.close()
+        XCTAssertEqual(delivered, Array(0..<8))
+    }
 }

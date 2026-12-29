@@ -36,6 +36,26 @@ final class CaptureSink: @unchecked Sendable {
     private var stopped = false
     private var failed = false
     private var lastMeter = 0.0
+    private var recognition: ((AVAudioPCMBuffer) -> Void)?
+    private var waiting: [AVAudioPCMBuffer] = []
+    private var seconds = 0.0
+    private var buffering = false
+
+    /// Switch recipients on the same serial queue as the copied PCM. The
+    /// archive remains open while Apple finalizes the previous request.
+    func switchRecipient(_ next: ((AVAudioPCMBuffer) -> Void)?) async -> Double {
+        await withCheckedContinuation { continuation in
+            serial.async {
+                self.recognition = next
+                self.buffering = next == nil
+                if let next {
+                    for block in self.waiting { next(block) }
+                    self.waiting.removeAll(keepingCapacity: true)
+                }
+                continuation.resume(returning: self.seconds)
+            }
+        }
+    }
     private let tee: AccentAudioTee?
     private let update: @Sendable (Float, String?) -> Void
 
@@ -66,6 +86,12 @@ final class CaptureSink: @unchecked Sendable {
         serial.async {
             defer { self.capacity.signal() }
             guard !self.stopped else { return }
+            self.seconds += Double(buffer.frameLength) / buffer.format.sampleRate
+            if let deliver = self.recognition { deliver(buffer) }
+            else if self.buffering {
+                if self.waiting.count < 480 { self.waiting.append(buffer) }
+                else { self.update(0, "识别器切换积压，部分音频未能转写。") }
+            }
             self.tee?.append(buffer)
             let now = ProcessInfo.processInfo.systemUptime
             if now - self.lastMeter > 0.12, let samples = buffer.floatChannelData?[0] {
@@ -91,6 +117,8 @@ final class CaptureSink: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             serial.async {
                 self.stopped = true
+                self.recognition = nil
+                self.waiting.removeAll()
                 self.file = nil
                 continuation.resume()
             }

@@ -128,7 +128,7 @@ struct SettingsView: View {
                             Text(accent.name).tag(accent.code)
                         }
                     }
-                    Text("自动模式使用单路识别，识别到的教师口音将在本课程下次启动时应用。")
+                    Text("自动模式使用单路识别，识别到的教师口音将在停顿时应用并保存到本课程。")
                     Toggle("仅使用设备端语音识别", isOn: $localOnly)
                     Text(localOnly ? "当前语言不支持本地识别时会停止启动。" : "系统可能将课堂音频发送至 Apple 进行识别。")
                     Toggle("保存本机回听音频", isOn: $archive)

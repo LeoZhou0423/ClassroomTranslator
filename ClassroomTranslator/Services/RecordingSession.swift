@@ -3,7 +3,13 @@ import AVFoundation
 
 @MainActor @Observable
 final class RecordingSession {
-    let speech = SpeechManager()
+    let speech: any SpeechCapture
+    private let startupTimeout: UInt64
+
+    init(speech: (any SpeechCapture)? = nil, startupTimeout: UInt64 = 25_000_000_000) {
+        self.speech = speech ?? SpeechManager()
+        self.startupTimeout = startupTimeout
+    }
     let translation = TranslationManager()
     private(set) var state = RecordingSessionState()
     private(set) var record: TranscriptRecord?
@@ -71,13 +77,16 @@ final class RecordingSession {
             guard let self, self.generation == current else { return }
             course?.preferredLocale = code
             store.checkpoint()
-            self.message = "检测到 \(code)，下次启动识别时使用"
+            self.message = "检测到 \(code)，将在语音停顿时调整"
         }
         speech.interrupted = { [weak self] reason in
             guard let self, self.generation == current, !self.closing else { return }
-            Task { @MainActor in await self.pause(interruption: reason) }
+            Task { @MainActor in
+                guard self.generation == current else { return }
+                await self.pause(interruption: reason)
+            }
         }
-        let startup = RecordingStartupStep(timeoutNanoseconds: 25_000_000_000)
+        let startup = RecordingStartupStep(timeoutNanoseconds: startupTimeout)
         step = startup
         Task { @MainActor in
             guard generation == current, state.phase == .starting else { return }
@@ -128,6 +137,7 @@ final class RecordingSession {
         } else if state.phase == .recording {
             state.pause()
             await speech.stop()
+            generation += 1
         }
         if interruption != nil { state.interrupt() } else { state.pause() }
         level = 0

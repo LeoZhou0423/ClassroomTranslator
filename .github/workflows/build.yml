@@ -45,7 +45,8 @@ jobs:
         cp -R ClassroomTranslator/Resources/AccentECAPA.mlpackage LingoClass.app/Contents/Resources/
         cp ClassroomTranslator/Resources/labels.json LingoClass.app/Contents/Resources/
         lipo -create .build/release/ClassroomTranslator .build-intel/x86_64-apple-macosx/release/ClassroomTranslator -output LingoClass.app/Contents/MacOS/LingoClass
-        lipo -verify_arch arm64 x86_64 LingoClass.app/Contents/MacOS/LingoClass
+        lipo -archs LingoClass.app/Contents/MacOS/LingoClass
+        lipo LingoClass.app/Contents/MacOS/LingoClass -verify_arch arm64 x86_64
         test -s LingoClass.app/Contents/Resources/AccentECAPA.mlpackage/Data/com.apple.CoreML/weights/weight.bin
         if [ -d ClassroomTranslator/Resources ]; then
           cp -R ClassroomTranslator/Resources/*.lproj LingoClass.app/Contents/Resources/
