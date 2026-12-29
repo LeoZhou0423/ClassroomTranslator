@@ -93,8 +93,7 @@ struct RecordingView: View {
         }
         .onDisappear {
             let active = session
-            Task { _ = await active.finish(interrupted: true) }
-            active.overlay?.hideWindow()
+            Task { await active.closeWindow() }
         }
         .sheet(isPresented: $settings, onDismiss: { session.refreshOverlay() }) {
             SettingsView(translationManager: session.translation)

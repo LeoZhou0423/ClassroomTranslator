@@ -4,6 +4,7 @@ import AppKit
 @MainActor
 final class SubtitleWindowController: NSWindowController {
     private let textView = NSTextView()
+    private let blur = NSVisualEffectView()
 
     convenience init() {
         let window = NSPanel(
@@ -42,7 +43,16 @@ final class SubtitleWindowController: NSWindowController {
         textView.textContainer?.widthTracksTextView = true
 
         scrollView.documentView = textView
-        window.contentView = scrollView
+        blur.material = .hudWindow
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        let container = NSView(frame: window.contentView?.bounds ?? .zero)
+        blur.frame = container.bounds
+        blur.autoresizingMask = [.width, .height]
+        scrollView.frame = container.bounds
+        container.addSubview(blur)
+        container.addSubview(scrollView)
+        window.contentView = container
 
         window.center()
     }
@@ -52,6 +62,8 @@ final class SubtitleWindowController: NSWindowController {
         let size = settings.double(forKey: "fontSize").clamped(to: 12...36, default: 16)
         let opacity = settings.double(forKey: "overlayOpacity").clamped(to: 0.3...1, default: 0.85)
         window?.backgroundColor = NSColor.black.withAlphaComponent(opacity)
+        blur.isHidden = !settings.bool(forKey: "overlayBlur")
+        blur.alphaValue = opacity
         window?.ignoresMouseEvents = settings.bool(forKey: "clickThrough")
         window?.isMovable = !settings.bool(forKey: "overlayLocked")
         let mode = settings.string(forKey: "overlayMode") ?? "bilingual"

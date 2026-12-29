@@ -26,3 +26,8 @@ xcuserdata/
 *.moved-aside
 *.xcuserstate
 *.xcscmblueprint
+
+# Restored from the native classifier commit by GitHub Actions
+/ClassroomTranslator/Resources/AccentECAPA.mlpackage/
+/.native-model/
+/.build-intel/

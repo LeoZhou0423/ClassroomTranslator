@@ -80,6 +80,7 @@ final class RecordingSession {
         let startup = RecordingStartupStep(timeoutNanoseconds: 25_000_000_000)
         step = startup
         Task { @MainActor in
+            guard generation == current, state.phase == .starting else { return }
             let error = await startup.run(onTimeout: { self.speech.abort() }) {
                 guard self.generation == current, !Task.isCancelled else { throw CancellationError() }
                 try await self.speech.start(locale: self.locale, automatic: choice == "auto",
@@ -89,6 +90,7 @@ final class RecordingSession {
             step = nil
             if let error {
                 speech.abort()
+                generation += 1
                 message = error.localizedDescription
                 state.failStart(resumable: true)
                 return
@@ -129,6 +131,14 @@ final class RecordingSession {
         }
         if interruption != nil { state.interrupt() } else { state.pause() }
         level = 0
+    }
+
+    func closeWindow() async {
+        overlay?.hideWindow()
+        while closing {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        }
+        if record != nil { _ = await finish(interrupted: true) }
     }
 
     func finish(interrupted: Bool = false) async -> Bool {

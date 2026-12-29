@@ -17,6 +17,7 @@ struct SettingsView: View {
     
     @AppStorage("localOnly") private var localOnly = true
     @AppStorage("archive") private var archive = false
+    @AppStorage("overlayBlur") private var overlayBlur = false
     @AppStorage("clickThrough") private var clickThrough = false
     @AppStorage("overlayLocked") private var locked = false
     @AppStorage("overlayMode") private var overlayMode = "bilingual"
@@ -139,6 +140,7 @@ struct SettingsView: View {
                         Text("双语").tag("bilingual")
                         Text("阅读").tag("reading")
                     }
+                    Toggle("背景模糊", isOn: $overlayBlur)
                     Toggle("锁定位置", isOn: $locked)
                     Toggle("鼠标穿透", isOn: $clickThrough)
                 }
