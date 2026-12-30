@@ -17,7 +17,8 @@ final class NativeViewTests: XCTestCase {
         let detail = NSHostingView(rootView: SessionDetailView(record: session).environment(store))
         let setup = NSHostingView(rootView: RecordingView(course: course).environment(store))
         let settings = NSHostingView(rootView: SettingsView(translationManager: nil))
-        let views: [NSView] = [home, history, detail, setup, settings]
+        let courseDetail = NSHostingView(rootView: CourseDetailView(course: course).environment(store))
+        let views: [NSView] = [home, history, detail, setup, settings, courseDetail]
         for view in views {
             view.frame = NSRect(x: 0, y: 0, width: 720, height: 500)
             view.layoutSubtreeIfNeeded()

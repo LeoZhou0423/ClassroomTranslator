@@ -70,6 +70,22 @@ final class NativeHistoryTests: XCTestCase {
         XCTAssertTrue(broken.damaged)
     }
 
+    @MainActor
+    func testSearchByCourseNoteTranslationAndLegacyText() async throws {
+        var row = TranscriptSegment(original: "Signal", translated: "信号")
+        row.note = "Exam topic"
+        let record = TranscriptRecord(title: "Week 4", segments: [row])
+        let course = Course(name: "Physics", accentCode: "auto")
+        record.course = course
+        for query in ["phys", "exam", "信号", "signal", "Week 4"] {
+            XCTAssertTrue(record.matches(query))
+        }
+        XCTAssertFalse(record.matches("absent"))
+        let legacy = TranscriptRecord()
+        legacy.segmentsData = try JSONEncoder().encode([row])
+        XCTAssertTrue(legacy.matches("exam"))
+    }
+
     func testTwoHoursOfOrderedSpeechWithRepeatedWords() {
         var timeline = CaptionTimeline()
         var offsets: [Double] = []
