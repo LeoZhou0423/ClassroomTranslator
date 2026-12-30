@@ -21,6 +21,7 @@ final class TranslationManager {
     private var sessionStorage: Any?
     private var sessionID = UUID()
     private var sessionEnd: AsyncStream<Void>.Continuation?
+    @ObservationIgnored private var operations: [UUID: RecordingStartupStep] = [:]
     private let requestGate = TranslationRequestGate()
     private var sourceLanguageCode = ""
     private var targetLanguageCode = ""
@@ -71,9 +72,11 @@ final class TranslationManager {
     /// TranslationSession 实例，系统会直接 fatalError。
     /// 所以在任何会作废旧会话的动作（config.invalidate / 换语言 / 视图消失）之前先清空，
     /// 让后续 translate 走“无会话”分支返回空串，而不是踩到已失效的会话。
-    /// （只影响新发起的调用，进行中的 await 无法被此方法保护。）
+    /// 同时结束等待中的请求，丢弃系统服务迟到的返回值。
     func detachSession() {
         sessionID = UUID()
+        for step in operations.values { step.cancel() }
+        operations.removeAll()
         sessionEnd?.finish()
         sessionEnd = nil
         sessionStorage = nil
@@ -100,6 +103,7 @@ final class TranslationManager {
     func translate(_ text: String) async -> String {
         guard !text.isEmpty else { return "" }
         if !sourceLanguageCode.isEmpty && Self.baseLanguage(sourceLanguageCode) == Self.baseLanguage(targetLanguageCode) {
+            lastErrorMessage = ""
             return text
         }
         let id = sessionID
@@ -130,10 +134,12 @@ final class TranslationManager {
                         modelReady = ready
                         guard ready else { lastErrorMessage = "翻译模型尚未就绪，请检查语言包后重试。"; return "" }
                     }
-                    let response = try await session.translate(text)
+                    let response = try await boundedRequest {
+                        try await session.translate(text).targetText
+                    }
                     guard current == sessionID, !Task.isCancelled else { return "" }
                     lastErrorMessage = ""
-                    return response.targetText
+                    return response
                 } catch is CancellationError {
                     return ""
                 } catch {
@@ -142,7 +148,12 @@ final class TranslationManager {
                     // translation for the rest of the recording. The next call
                     // will prepare the session again.
                     modelReady = nil
-                    lastErrorMessage = error.localizedDescription
+                    if error is RecordingStartupStep.StartupError {
+                        lastErrorMessage = "翻译超时，正在重新连接系统翻译。可在课后补译。"
+                        requestSessionRefresh()
+                    } else {
+                        lastErrorMessage = error.localizedDescription
+                    }
                     return ""
                 }
             }
@@ -217,30 +228,41 @@ final class TranslationManager {
     /// 用户取消/失败/20s 无响应都视为未就绪，避免永远等待。
     @available(macOS 15, *)
     private func prepareSucceeds(_ session: TranslationSession, timeoutSeconds: UInt64 = 20) async -> Bool {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
-            let lock = NSLock()
-            var didResume = false
-            func finish(_ value: Bool) {
-                lock.lock()
-                if !didResume { didResume = true; lock.unlock(); continuation.resume(returning: value) }
-                else { lock.unlock() }
+        do {
+            _ = try await boundedRequest(timeout: timeoutSeconds * 1_000_000_000) {
+                try await session.prepareTranslation()
+                return ""
             }
-            let worker = Task {
-                do {
-                    try await session.prepareTranslation()
-                    finish(true)
-                } catch {
-                    finish(false)
-                }
-            }
-            Task {
-                try? await Task.sleep(nanoseconds: timeoutSeconds * 1_000_000_000)
-                worker.cancel()
-                finish(false)
-            }
-        }
+            return true
+        } catch { return false }
     }
     #endif
+
+    /// Bound both preparation and translation. A timed-out system operation
+    /// may outlive its caller, so only publish its value after the session check.
+    func boundedRequest(timeout: UInt64 = 20_000_000_000,
+                        operation: @escaping @MainActor () async throws -> String) async throws -> String {
+        try Task.checkCancellation()
+        let current = sessionID
+        let key = UUID()
+        let step = RecordingStartupStep(timeoutNanoseconds: timeout)
+        operations[key] = step
+        defer { operations[key] = nil }
+        var value = ""
+        let error = await withTaskCancellationHandler {
+            await step.run(onTimeout: {}) { [weak self] in
+                try Task.checkCancellation()
+                guard self?.sessionID == current else { throw CancellationError() }
+                value = try await operation()
+            }
+        } onCancel: {
+            Task { @MainActor in step.cancel() }
+        }
+        try Task.checkCancellation()
+        guard current == sessionID else { throw CancellationError() }
+        if let error { throw error }
+        return value
+    }
 }
 
 private actor TranslationRequestGate {
