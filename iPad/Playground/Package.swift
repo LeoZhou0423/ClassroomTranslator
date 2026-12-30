@@ -26,7 +26,7 @@ let package = Package(
             name: "AppModule",
             path: ".",
             resources: [
-                .copy("Resources/AccentECAPA.mlpackage"),
+                .copy("Resources/AccentAssets"),
                 .copy("Resources/labels.json"),
                 .process("Resources/zh-Hans.lproj")
             ]

@@ -27,6 +27,8 @@ jobs:
           plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist"
           plutil -extract NSSpeechRecognitionUsageDescription raw "$app/Info.plist"
           find "$app" -name weight.bin | grep AccentECAPA
+          test -s "$app/AccentAssets/AccentECAPA.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+          test -s "$app/labels.json"
       - uses: actions/upload-artifact@v4
         with:
           name: LingoClass-Playground
