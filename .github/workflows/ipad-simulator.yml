@@ -1,0 +1,45 @@
+name: Verify native iPad launch
+on:
+  push:
+    branches: [ codex/ipad-native-parity ]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select available iPad
+        run: |
+          xcrun simctl list runtimes
+          xcrun simctl list devices available
+          device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"];print(next(i["udid"] for k in sorted(d,reverse=True) if "iOS" in k for i in d[k] if i["name"].startswith("iPad")))')
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+      - name: Compile and install simulator app
+        run: |
+          xcodebuild -project iPad/LingoClass-iPad.xcodeproj -scheme LingoClass-iPad \
+            -configuration Debug -sdk iphonesimulator -destination "id=$DEVICE" \
+            -derivedDataPath Build/Simulator CODE_SIGNING_ALLOWED=NO build
+          app="Build/Simulator/Build/Products/Debug-iphonesimulator/LingoClass-iPad.app"
+          ditto ClassroomTranslator/Resources/zh-Hans.lproj "$app/zh-Hans.lproj"
+          cp ClassroomTranslator/Resources/labels.json "$app/"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" "$app"
+      - name: Launch and inspect process
+        run: |
+          bundle=com.lingoclass.nativepad
+          xcrun simctl launch "$DEVICE" "$bundle" -AppleLanguages '(zh-Hans)' | tee /tmp/launch.txt
+          pid=$(awk '/com.lingoclass.nativepad:/ {print $NF}' /tmp/launch.txt)
+          sleep 9
+          xcrun simctl io "$DEVICE" screenshot home.png
+          kill -0 "$pid"
+          xcrun simctl terminate "$DEVICE" "$bundle"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iPad-screen
+          path: home.png
+          if-no-files-found: warn
