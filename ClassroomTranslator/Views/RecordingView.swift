@@ -131,7 +131,11 @@ struct RecordingView: View {
                                 if !row.translated.isEmpty && readingMode != "original" {
                                     Text(row.translated).font(.system(size: fontSize + 1)).foregroundStyle(Color.accentColor)
                                 } else if row.translated.isEmpty && !session.pending.contains(row.id) {
-                                    Button(row.isFinal ? "未翻译 · 重试" : "未定稿 · 确认并翻译") { session.retry(row) }.font(.caption).disabled(frozen)
+                                    if #available(macOS 15, *) {
+                                        Button(row.isFinal ? "未翻译 · 重试" : "未定稿 · 确认并翻译") { session.retry(row) }.font(.caption).disabled(frozen)
+                                    } else if !row.isFinal {
+                                        Text("未定稿 · 可在课后核对").font(.caption)
+                                    }
                                 }
                             }.textSelection(.enabled)
                             Spacer()

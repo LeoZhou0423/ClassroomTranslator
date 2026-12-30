@@ -131,6 +131,54 @@ final class PersistentStoreTests: XCTestCase {
         XCTAssertEqual(delivered, Array(0..<8))
     }
 
+    func testTwoHoursOfPCMThroughCaptureHandoffsAndArchive() async throws {
+        // Accelerated, deterministic 16 kHz mono input. Each 100 ms block
+        // carries its ordinal, so lost, repeated or reordered blocks fail.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+        input.frameLength = 1600
+        let samples = try XCTUnwrap(input.floatChannelData?[0])
+        let sink = CaptureSink(destination: url, tee: nil) { _, error in XCTAssertNil(error) }
+        var received = 0
+        let consumer: (AVAudioPCMBuffer) -> Void = { block in
+            if block.floatChannelData![0][0] != Float(received) / 131072 {
+                XCTFail("Unexpected block at \(received)")
+            }
+            received += 1
+        }
+        _ = await sink.switchRecipient(consumer)
+        for window in 0..<150 {
+            if window != 0 {
+                let cut = await sink.switchRecipient(nil)
+                XCTAssertEqual(cut, Double(window * 48), accuracy: 0.0001)
+            }
+            for block in 0..<480 {
+                let ordinal = window * 480 + block
+                samples.update(repeating: Float(ordinal) / 131072, count: 1600)
+                sink.receive(input)
+                // Deliver the first 1.5 seconds from the handoff buffer.
+                // Bound producer speed so the test exercises normal capture.
+                if block == 14 || block % 80 == 79 {
+                    _ = await sink.switchRecipient(consumer)
+                }
+            }
+        }
+        await sink.close()
+        XCTAssertEqual(received, 72000)
+        let file = try AVAudioFile(forReading: url)
+        XCTAssertEqual(file.length, 115200000)
+        for block in 0..<72000 {
+            try file.read(into: input, frameCount: 1600)
+            guard input.frameLength == 1600,
+                  samples[0] == Float(block) / 131072,
+                  samples[1599] == Float(block) / 131072 else {
+                return XCTFail("Archive discontinuity in block \(block)")
+            }
+        }
+    }
+
     func testAudioRetentionRequiresExplicitSupportedDuration() {
         let now = Date()
         let old = now.addingTimeInterval(-90 * 86400)

@@ -3,6 +3,7 @@ import SwiftUI
 @main
 @MainActor
 struct ClassroomTranslatorApp: App {
+    @NSApplicationDelegateAdaptor(RecordingTerminationDelegate.self) private var terminationDelegate
     @State private var historyStore = HistoryStore()
 
     @State private var modelManager = TranslationManager()

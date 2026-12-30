@@ -164,14 +164,14 @@ final class HistoryStore {
     }
 
     @discardableResult
-    func finish(_ record: TranscriptRecord, elapsed: TimeInterval, interrupted: Bool = false) -> Bool {
+    func finish(_ record: TranscriptRecord, elapsed: TimeInterval, interrupted: Bool = false, releasingOnFailure: Bool = true) -> Bool {
         guard activeID == record.id else { return false }
         record.duration = elapsed
         record.unfinished = interrupted
         guard save() else {
             record.unfinished = true
             // On view destruction no controller remains to release the lease.
-            if interrupted { activeID = nil; index.removeAll() }
+            if interrupted && releasingOnFailure { activeID = nil; index.removeAll() }
             return false
         }
         activeID = nil

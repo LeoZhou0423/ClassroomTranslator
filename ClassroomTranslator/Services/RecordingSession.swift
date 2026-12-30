@@ -47,6 +47,7 @@ final class RecordingSession {
             initialMetadata = existing.map { ($0.unfinished, $0.sourceLocale, $0.targetLocale, $0.audioEnabled) }
             guard let session = store.begin(course: course, continuing: existing) else { return }
             record = session
+            RecordingTerminationDelegate.current = self
             rows = session.segments
             initialCount = rows.count
             for (i, row) in rows.enumerated() { positions[row.id] = i }
@@ -161,7 +162,15 @@ final class RecordingSession {
         if record != nil { _ = await finish(interrupted: true) }
     }
 
-    func finish(interrupted: Bool = false) async -> Bool {
+    func prepareForQuit() async -> Bool {
+        while closing {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        if record == nil { return store?.save() ?? true }
+        return await finish(interrupted: true, releasingOnFailure: false)
+    }
+
+    func finish(interrupted: Bool = false, releasingOnFailure: Bool = true) async -> Bool {
         guard !closing else { return false }
         guard let record, let store else { return true }
         closing = true
@@ -173,7 +182,7 @@ final class RecordingSession {
                 record.sourceLocale = prior.source
                 record.targetLocale = prior.target
                 record.audioEnabled = prior.audio || !AudioArchive.clips(record.id).isEmpty
-                guard store.finish(record, elapsed: baseline, interrupted: prior.unfinished) else { return false }
+                guard store.finish(record, elapsed: baseline, interrupted: prior.unfinished, releasingOnFailure: releasingOnFailure && interrupted) else { return false }
             } else if !FileManager.default.fileExists(atPath: AudioArchive.folder(record.id).path) {
                 guard store.discardEmptyStart(record) else {
                     self.record = nil
@@ -182,7 +191,7 @@ final class RecordingSession {
                     return false
                 }
             } else {
-                guard store.finish(record, elapsed: baseline, interrupted: true) else { return false }
+                guard store.finish(record, elapsed: baseline, interrupted: true, releasingOnFailure: releasingOnFailure && interrupted) else { return false }
             }
             queue?.cancelAll()
             pending.removeAll()
@@ -202,7 +211,7 @@ final class RecordingSession {
         queue?.cancelAll()
         pending.removeAll()
         generation += 1
-        guard store.finish(record, elapsed: elapsed, interrupted: interrupted) else {
+        guard store.finish(record, elapsed: elapsed, interrupted: interrupted, releasingOnFailure: releasingOnFailure && interrupted) else {
             message = "保存失败，请先导出或重试结束。"
             return false
         }

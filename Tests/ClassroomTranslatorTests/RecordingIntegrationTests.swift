@@ -60,6 +60,31 @@ final class RecordingIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testQuitWaitsForLastCaptionAndResumesFromDisk() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("quit.store")
+        let store = HistoryStore(databaseURL: url)
+        let speech = SimulatedSpeech()
+        let session = RecordingSession(speech: speech)
+        session.start(store: store, course: nil, existing: nil, choice: "en-US",
+                      target: "zh-Hans", archive: false, localOnly: true)
+        await waitFor { session.state.phase == .recording }
+        XCTAssertTrue(RecordingTerminationDelegate.current === session)
+        let saved = await session.prepareForQuit()
+        XCTAssertTrue(saved)
+        XCTAssertNil(store.activeID)
+        await session.closeWindow()
+        XCTAssertEqual(speech.stops, 1)
+        let reopened = HistoryStore(databaseURL: url)
+        let recovered = try XCTUnwrap(reopened.records.first)
+        XCTAssertTrue(recovered.unfinished)
+        XCTAssertEqual(recovered.segments.map(\.original), ["last 1"])
+        XCTAssertFalse(try XCTUnwrap(recovered.segments.first).isFinal)
+    }
+
+    @MainActor
     func testCancelledStartupDropsOnlyNewEmptyRecord() async throws {
         let store = HistoryStore(memoryOnly: true)
         let speech = SimulatedSpeech()
