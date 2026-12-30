@@ -136,6 +136,16 @@ final class HistoryStore {
         return record
     }
 
+    func discardEmptyStart(_ record: TranscriptRecord) -> Bool {
+        guard activeID == record.id, index.isEmpty, record.entries.isEmpty,
+              record.segmentsData.isEmpty, record.duration == 0,
+              !FileManager.default.fileExists(atPath: AudioArchive.folder(record.id).path),
+              let context else { return false }
+        context.delete(record)
+        activeID = nil
+        return save(refresh: true)
+    }
+
     func append(_ segment: TranscriptSegment, to record: TranscriptRecord) {
         guard activeID == record.id, index[segment.id] == nil else { return }
         let row = CaptionEntry(segment, position: index.count)

@@ -40,7 +40,7 @@ struct RecordingView: View {
                     ForEach(availableLanguages, id: \.self) { code in
                         Text(Locale.current.localizedString(forIdentifier: code) ?? code).tag(code)
                     }
-                }.frame(maxWidth: 210).disabled(session.record != nil)
+                }.frame(maxWidth: 210).disabled(session.startedOnce || phase == .starting || session.closing || existing != nil)
                 Button { history = true } label: { Image(systemName: "clock") }.help("历史记录")
                 Button { settings = true } label: { Image(systemName: "gear") }.help("设置")
             }.padding()
@@ -48,7 +48,7 @@ struct RecordingView: View {
             HStack {
                 Text((phase == .recording || phase == .starting ? session.deviceOnly : localOnly) ? "仅设备端识别" : "允许 Apple 联网识别")
                 if phase == .recording { Text(session.savingAudio ? "保存音频" : "仅保存文字") }
-                Text(session.record?.sourceLocale ?? locale)
+                Text(session.startedOnce ? session.locale : locale)
                 Text("→ \(session.record?.targetLocale ?? target)")
                 Spacer()
                 if !session.pending.isEmpty { Text("待译 \(session.pending.count) 句") }

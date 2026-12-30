@@ -26,6 +26,9 @@ final class RecordingSession {
     private(set) var target = "zh-Hans"
     private var generation = 0
     private var clip = UUID()
+    private(set) var startedOnce = false
+    private var initialMetadata: (unfinished: Bool, source: String?, target: String?, audio: Bool)?
+    private var initialCount = 0
     private var baseline: TimeInterval = 0
     private var step: RecordingStartupStep?
     private var queue: LiveTranslationCoordinator?
@@ -41,9 +44,11 @@ final class RecordingSession {
         guard !closing, [.idle, .paused, .interrupted].contains(state.phase) else { return }
         self.store = store
         if record == nil {
+            initialMetadata = existing.map { ($0.unfinished, $0.sourceLocale, $0.targetLocale, $0.audioEnabled) }
             guard let session = store.begin(course: course, continuing: existing) else { return }
             record = session
             rows = session.segments
+            initialCount = rows.count
             for (i, row) in rows.enumerated() { positions[row.id] = i }
             baseline = session.duration
             self.target = target
@@ -108,6 +113,7 @@ final class RecordingSession {
                 state.failStart(resumable: true)
                 return
             }
+            startedOnce = true
             state.start()
             message = ""
             clock = Task { @MainActor [weak self] in
@@ -162,6 +168,30 @@ final class RecordingSession {
         defer { closing = false }
         message = "正在保存最后的字幕…"
         await drain(interruption: nil)
+        if !startedOnce && rows.count == initialCount {
+            if let prior = initialMetadata {
+                record.sourceLocale = prior.source
+                record.targetLocale = prior.target
+                record.audioEnabled = prior.audio || !AudioArchive.clips(record.id).isEmpty
+                guard store.finish(record, elapsed: baseline, interrupted: prior.unfinished) else { return false }
+            } else if !FileManager.default.fileExists(atPath: AudioArchive.folder(record.id).path) {
+                guard store.discardEmptyStart(record) else {
+                    self.record = nil
+                    state.reset()
+                    message = "清理空课堂失败，请重试保存。"
+                    return false
+                }
+            } else {
+                guard store.finish(record, elapsed: baseline, interrupted: true) else { return false }
+            }
+            queue?.cancelAll()
+            pending.removeAll()
+            overlay?.hideWindow()
+            visible = false
+            self.record = nil
+            state.end()
+            return true
+        }
         record.duration = elapsed
         store.save()
         if !interrupted {

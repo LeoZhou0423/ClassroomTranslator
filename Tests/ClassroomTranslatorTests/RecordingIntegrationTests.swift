@@ -60,6 +60,38 @@ final class RecordingIntegrationTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledStartupDropsOnlyNewEmptyRecord() async throws {
+        let store = HistoryStore(memoryOnly: true)
+        let speech = SimulatedSpeech()
+        speech.delay = 5_000_000_000
+        let fresh = RecordingSession(speech: speech)
+        fresh.start(store: store, course: nil, existing: nil, choice: "en-US",
+                    target: "zh-Hans", archive: false, localOnly: true)
+        await fresh.closeWindow()
+        XCTAssertNil(store.activeID)
+        XCTAssertTrue(store.records.isEmpty)
+
+        let prior = try XCTUnwrap(store.begin(course: nil))
+        prior.sourceLocale = "en-GB"
+        prior.targetLocale = "fr"
+        store.append(TranscriptSegment(original: "keep"), to: prior)
+        XCTAssertTrue(store.finish(prior, elapsed: 75))
+        let resumed = RecordingSession(speech: speech, startupTimeout: 80_000_000)
+        resumed.start(store: store, course: nil, existing: prior, choice: "en-US",
+                      target: "zh-Hans", archive: true, localOnly: true)
+        await waitFor { resumed.state.phase == .paused }
+        await resumed.closeWindow()
+        XCTAssertNil(store.activeID)
+        XCTAssertEqual(store.records.count, 1)
+        XCTAssertFalse(prior.unfinished)
+        XCTAssertFalse(prior.audioEnabled)
+        XCTAssertEqual(prior.duration, 75)
+        XCTAssertEqual(prior.sourceLocale, "en-GB")
+        XCTAssertEqual(prior.targetLocale, "fr")
+        XCTAssertEqual(prior.fullTranscript, "keep")
+    }
+
+    @MainActor
     func testTimeoutCanBeRetriedAndInterruptionIsRecoverable() async {
         let speech = SimulatedSpeech()
         let store = HistoryStore(memoryOnly: true)

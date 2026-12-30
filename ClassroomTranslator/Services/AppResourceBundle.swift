@@ -15,6 +15,10 @@ import Foundation
 /// 由各调用点已有的降级路径（模型缺失 → 英语引擎/无说话人标签）承接。
 extension Bundle {
     static let lingoResources: Bundle = {
+        if Bundle.main.bundleURL.pathExtension == "app",
+           Bundle.main.url(forResource: "labels", withExtension: "json") != nil {
+            return .main
+        }
         let name = "ClassroomTranslator_ClassroomTranslator.bundle"
         var candidates: [String] = []
 

@@ -102,10 +102,32 @@ jobs:
         
     - name: Create DMG
       run: |
-        hdiutil create -volname "LingoClass" -srcfolder LingoClass.app -ov -format UDZO LingoClass.dmg
+        mkdir distribution
+        ditto LingoClass.app distribution/LingoClass.app
+        ln -s /Applications distribution/Applications
+        hdiutil create -volname "LingoClass" -srcfolder distribution -ov -format UDZO LingoClass.dmg
         hdiutil verify LingoClass.dmg
         shasum -a 256 LingoClass.dmg
         
+    - name: Launch from verified disk image
+      run: |
+        volume="$(mktemp -d)"
+        hdiutil attach -readonly -nobrowse -mountpoint "$volume" LingoClass.dmg
+        trap 'hdiutil detach "$volume"' EXIT
+        app="$volume/LingoClass.app"
+        codesign --verify --deep --strict "$app"
+        test -L "$volume/Applications"
+        test -s "$app/Contents/Resources/AccentECAPA.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+        test -s "$app/Contents/Resources/labels.json"
+        plutil -lint "$app/Contents/Resources/zh-Hans.lproj/Localizable.strings"
+        cd /tmp
+        "$app/Contents/MacOS/LingoClass" &
+        pid=$!
+        sleep 6
+        kill -0 "$pid"
+        kill "$pid"
+        wait "$pid" || test "$?" -eq 143
+
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
