@@ -4,7 +4,7 @@ import XCTest
 
 final class NativeViewTests: XCTestCase {
     @MainActor
-    func testHomeAndHistoryCanLayoutWithRecoveredClassroom() async throws {
+    func testNativeScreensCanLayoutWithRecoveredClassroom() async throws {
         _ = NSApplication.shared
         let store = HistoryStore(memoryOnly: true)
         let course = Course(name: "Physics")
@@ -14,7 +14,11 @@ final class NativeViewTests: XCTestCase {
         XCTAssertTrue(store.finish(session, elapsed: 5, interrupted: true))
         let home = NSHostingView(rootView: HomeView().environment(store))
         let history = NSHostingView(rootView: HistoryView().environment(store))
-        for view in [home as NSView, history as NSView] {
+        let detail = NSHostingView(rootView: SessionDetailView(record: session).environment(store))
+        let setup = NSHostingView(rootView: RecordingView(course: course).environment(store))
+        let settings = NSHostingView(rootView: SettingsView(translationManager: nil))
+        let views: [NSView] = [home, history, detail, setup, settings]
+        for view in views {
             view.frame = NSRect(x: 0, y: 0, width: 720, height: 500)
             view.layoutSubtreeIfNeeded()
             XCTAssertTrue(view.fittingSize.width.isFinite)

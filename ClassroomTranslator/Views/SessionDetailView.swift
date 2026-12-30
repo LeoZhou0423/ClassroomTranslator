@@ -28,6 +28,7 @@ struct SessionDetailView: View {
     @State private var task: SFSpeechRecognitionTask?
     @State private var revised = ""
     @State private var reviewing = false
+    @State private var reviewTimeout: Task<Void, Never>?
     @State private var editTranslation = ""
     @State private var retryTask: Task<Void, Never>?
     @State private var audioRequest = UUID()
@@ -69,10 +70,16 @@ struct SessionDetailView: View {
             } else {
                 tools
                 if !clips.isEmpty { playback }
-                if !message.isEmpty { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
+                if reviewing {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Button("取消重新识别") { cancelReview() }
+                    }
+                }
                 if let issue = store.issue { Text(issue).foregroundStyle(.red) }
                 content
             }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
         }
         .padding()
         .toolbar {
@@ -91,14 +98,18 @@ struct SessionDetailView: View {
         .onDisappear {
             playbackTask?.cancel()
             player?.stop()
-            audioRequest = UUID()
-            task?.cancel()
+            cancelReview()
+            translating = false
+            playingID = nil
+            player = nil
             retryTask?.cancel()
         }
         .modifier(TranslationSessionCompat(manager: translation, sourceLanguage: record.sourceLocale, targetLanguage: record.targetLocale))
         .confirmationDialog("永久删除此课堂的本机音频？文字将保留。", isPresented: $removeAudio, titleVisibility: .visible) {
             Button("删除音频", role: .destructive) {
                 do {
+                    guard canEdit else { return }
+                    cancelReview()
                     playbackTask?.cancel()
                     player?.stop()
                     player = nil
@@ -171,7 +182,14 @@ struct SessionDetailView: View {
             Toggle("跟随", isOn: $followAudio)
             Button("−5 秒") { if let player { player.currentTime = max(0, player.currentTime - 5) } }
             Button("播放 / 暂停") {
-                if let player { if player.isPlaying { player.pause() } else { player.play() } }
+                if let player {
+                    if player.isPlaying {
+                        player.pause()
+                        playbackTask?.cancel()
+                    } else if player.play(), let url = player.url {
+                        follow(player, url: url)
+                    } else { message = "无法继续播放。" }
+                }
                 else if let first = clips.first { play(first, from: 0) }
             }
             Button("+5 秒") { if let player { player.currentTime = min(player.duration, player.currentTime + 5) } }
@@ -285,22 +303,41 @@ struct SessionDetailView: View {
             audio.rate = rate
             audio.currentTime = offset
             player = audio
-            guard audio.play(), let clip = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else {
+            guard audio.play() else {
                 message = "无法播放该音频。"
                 return
             }
-            playbackTask?.cancel()
-            playbackTask = Task { @MainActor in
-                while !Task.isCancelled {
-                    let id = StudyGuide.activeRow(in: rows, clip: clip, at: audio.currentTime)
-                    if id != playingID { playingID = id }
-                    do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
-                }
-            }
+            follow(audio, url: url)
         } catch { message = error.localizedDescription }
     }
 
+    private func follow(_ audio: AVAudioPlayer, url: URL) {
+        playbackTask?.cancel()
+        guard let clip = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return }
+        playbackTask = Task { @MainActor in
+            while !Task.isCancelled && audio.isPlaying {
+                let id = StudyGuide.activeRow(in: rows, clip: clip, at: audio.currentTime)
+                if id != playingID { playingID = id }
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            }
+            if !Task.isCancelled { playingID = nil }
+        }
+    }
+
+    private func cancelReview() {
+        audioRequest = UUID()
+        reviewTimeout?.cancel()
+        reviewTimeout = nil
+        task?.cancel()
+        task = nil
+        reviewing = false
+    }
+
     private func recognize(_ row: TranscriptSegment, clip: UUID) {
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
+            message = "请在系统设置中允许语音识别。"
+            return
+        }
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: record.sourceLocale ?? "en-GB")),
               recognizer.supportsOnDeviceRecognition else { message = "此语言的本机识别不可用。"; return }
         do {
@@ -308,6 +345,10 @@ struct SessionDetailView: View {
             let sr = file.processingFormat.sampleRate
             let start = row.offset ?? 0
             let next = rows.first { $0.clip == clip && ($0.offset ?? 0) > start }?.offset ?? start + 25
+            guard start.isFinite, start >= 0, start * sr < Double(file.length), next > start else {
+                message = "此句没有可用的音频片段。"
+                return
+            }
             file.framePosition = AVAudioFramePosition(start * sr)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(min(30, next - start) * sr)) else { return }
             try file.read(into: buffer)
@@ -317,15 +358,27 @@ struct SessionDetailView: View {
             let id = UUID()
             audioRequest = id
             reviewing = true
+            message = ""
+            reviewTimeout = Task { @MainActor in
+                do { try await Task.sleep(for: .seconds(45)) } catch { return }
+                guard audioRequest == id else { return }
+                cancelReview()
+                message = "重新识别超时，请重试。"
+            }
             task = recognizer.recognitionTask(with: request) { result, error in
                 Task { @MainActor in
                     guard audioRequest == id else { return }
                     if let result, result.isFinal {
-                        openEditor(row)
+                        cancelReview()
+                        guard canEdit, !editing, let latest = rows.first(where: { $0.id == row.id }),
+                              latest.original == row.original else {
+                            message = "这条字幕正在编辑或已更改，请重新选择。"
+                            return
+                        }
+                        openEditor(latest)
                         revised = result.bestTranscription.formattedString
                         editTranslation = ""
-                        reviewing = false
-                    } else if let error { message = error.localizedDescription; reviewing = false }
+                    } else if let error { cancelReview(); message = error.localizedDescription }
                 }
             }
             request.append(buffer)

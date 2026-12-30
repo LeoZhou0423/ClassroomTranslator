@@ -16,11 +16,19 @@ struct CaptionTimeline {
     private(set) var frontier = -1.0
     private(set) var draft: Line?
     private var latest: [Word] = []
+    // Partial results may have no word timing until the recognizer finalizes.
+    // Keep the committed ordinal within this recognition window as a fallback.
+    private var committedCount = 0
+    private var untimedPrefix = false
 
     mutating func ingest(_ words: [Word], final: Bool) -> [Line] {
         let usable = words.filter { !$0.text.isEmpty && $0.start.isFinite && $0.end.isFinite }
         if usable.isEmpty { return final ? flush(confirmed: true) : [] }
-        latest = usable.filter { $0.end > frontier + 0.001 }
+        if untimedPrefix || usable.allSatisfy({ $0.start == $0.end }) {
+            latest = Array(usable.dropFirst(committedCount))
+        } else {
+            latest = usable.filter { $0.end > frontier + 0.001 }
+        }
         var lines: [Line] = []
         var start = 0
         for index in latest.indices {
@@ -30,6 +38,8 @@ struct CaptionTimeline {
             if (index + 1 < latest.count && (gap || punctuation || index - start >= 35))
                 || (final && index == latest.count - 1) {
                 lines.append(line(Array(latest[start...index]), confirmed: true))
+                committedCount += index - start + 1
+                untimedPrefix = word.start == word.end
                 frontier = word.end
                 start = index + 1
             }
@@ -42,6 +52,8 @@ struct CaptionTimeline {
     mutating func flush(confirmed: Bool) -> [Line] {
         guard let last = latest.last else { return [] }
         let result = line(latest, confirmed: confirmed)
+        committedCount += latest.count
+        untimedPrefix = last.start == last.end
         frontier = last.end
         latest = []
         draft = nil
