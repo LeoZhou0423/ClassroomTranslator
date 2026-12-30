@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 25
     
     steps:
@@ -36,7 +36,7 @@ jobs:
     - name: Build Release
       run: |
         swift build -c release
-        swift build -c release --arch x86_64 --scratch-path .build-intel
+        swift build -c release --arch arm64 --scratch-path .build-arm
       
     - name: Create App Bundle
       run: |
@@ -44,7 +44,7 @@ jobs:
         mkdir -p LingoClass.app/Contents/Resources
         cp -R ClassroomTranslator/Resources/AccentECAPA.mlpackage LingoClass.app/Contents/Resources/
         cp ClassroomTranslator/Resources/labels.json LingoClass.app/Contents/Resources/
-        lipo -create .build/release/ClassroomTranslator .build-intel/x86_64-apple-macosx/release/ClassroomTranslator -output LingoClass.app/Contents/MacOS/LingoClass
+        lipo -create .build/release/ClassroomTranslator .build-arm/arm64-apple-macosx/release/ClassroomTranslator -output LingoClass.app/Contents/MacOS/LingoClass
         lipo -archs LingoClass.app/Contents/MacOS/LingoClass
         lipo LingoClass.app/Contents/MacOS/LingoClass -verify_arch arm64 x86_64
         test -s LingoClass.app/Contents/Resources/AccentECAPA.mlpackage/Data/com.apple.CoreML/weights/weight.bin
