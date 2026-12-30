@@ -1,0 +1,34 @@
+name: Verify iPad App Playground
+on:
+  push:
+    branches: [ codex/ipad-native-parity ]
+    paths: ['iPad/Playground/**', 'Tools/pack-ipad-playground.py', '.github/workflows/ipad-playground.yml', 'ClassroomTranslator/**', 'iPad/Sources/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: df0c9a02e86caabbc7730660226880c6507b9cc3
+          path: .native-model
+          sparse-checkout: ClassroomTranslator/Resources/AccentECAPA.mlpackage
+      - name: Package and build Swift Playground for iPad
+        run: |
+          python3 Tools/pack-ipad-playground.py Build --model .native-model/ClassroomTranslator/Resources/AccentECAPA.mlpackage
+          cd Build/LingoClass.swiftpm
+          xcodebuild -list
+          xcodebuild -scheme LingoClass -destination 'generic/platform=iOS' -derivedDataPath ../PlaygroundDerived CODE_SIGNING_ALLOWED=NO build
+          app=../PlaygroundDerived/Build/Products/Debug-iphoneos/LingoClass.app
+          plutil -extract NSMicrophoneUsageDescription raw "$app/Info.plist"
+          plutil -extract NSSpeechRecognitionUsageDescription raw "$app/Info.plist"
+          find "$app" -name weight.bin | grep AccentECAPA
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LingoClass-Playground
+          path: Build/LingoClass.swiftpm.zip
+          compression-level: 0

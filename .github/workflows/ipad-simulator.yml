@@ -2,6 +2,7 @@ name: Verify native iPad launch
 on:
   push:
     branches: [ codex/ipad-native-parity ]
+    paths: ['ClassroomTranslator/**', 'iPad/Sources/**', 'iPad/Info.plist', 'iPad/LingoClass-iPad.xcodeproj/**', 'Tools/generate-ipad-project.py', '.github/workflows/ipad-simulator.yml']
   workflow_dispatch:
 permissions:
   contents: read
