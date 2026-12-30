@@ -27,7 +27,7 @@ final class TranslationManager {
     private var targetLanguageCode = ""
 
     #if canImport(Translation)
-    @available(macOS 15, *)
+    @available(macOS 15, iOS 18, *)
     func serve(session: TranslationSession, sourceLanguage: String, targetLanguage: String) async {
         guard !Task.isCancelled else { return }
         detachSession()
@@ -36,7 +36,7 @@ final class TranslationManager {
         sessionEnd = end
         sessionStorage = session
         #if compiler(>=6.3)
-        if #available(macOS 26.4, *) {
+        if #available(macOS 26.4, iOS 26.4, *) {
             StartupLog.mark("translation.session preferredStrategy=\(session.preferredStrategy == .highFidelity ? "highFidelity" : "lowLatency")")
         }
         #endif
@@ -55,7 +55,7 @@ final class TranslationManager {
         if !sourceLanguageCode.isEmpty,
            Self.baseLanguage(sourceLanguageCode) == Self.baseLanguage(targetLanguageCode) { return true }
         #if canImport(Translation)
-        if #available(macOS 15, *) {
+        if #available(macOS 15, iOS 18, *) {
             return sessionStorage is TranslationSession
         }
         #endif
@@ -124,7 +124,7 @@ final class TranslationManager {
     private func performTranslation(_ text: String) async -> String {
 
         #if canImport(Translation)
-        if #available(macOS 15, *) {
+        if #available(macOS 15, iOS 18, *) {
             if let session = sessionStorage as? TranslationSession {
                 let current = sessionID
                 do {
@@ -187,7 +187,7 @@ final class TranslationManager {
             return
         }
         #if canImport(Translation)
-        if #available(macOS 15, *) {
+        if #available(macOS 15, iOS 18, *) {
             guard let session = sessionStorage as? TranslationSession else {
                 modelReady = false
                 return
@@ -210,7 +210,7 @@ final class TranslationManager {
             return true
         }
         #if canImport(Translation)
-        if #available(macOS 15, *) {
+        if #available(macOS 15, iOS 18, *) {
             guard let session = sessionStorage as? TranslationSession else { return false }
             let current = sessionID
             let ready = await prepareSucceeds(session, timeoutSeconds: 30)
@@ -226,7 +226,7 @@ final class TranslationManager {
     /// 调 prepareTranslation() 判断模型是否就绪：
     /// 已装则立即成功；未装则弹系统下载框（含进度条）；
     /// 用户取消/失败/20s 无响应都视为未就绪，避免永远等待。
-    @available(macOS 15, *)
+    @available(macOS 15, iOS 18, *)
     private func prepareSucceeds(_ session: TranslationSession, timeoutSeconds: UInt64 = 20) async -> Bool {
         do {
             _ = try await boundedRequest(timeout: timeoutSeconds * 1_000_000_000) {

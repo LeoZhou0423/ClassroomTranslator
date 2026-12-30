@@ -89,12 +89,14 @@ final class SpeechManager: SpeechCapture {
         await openWindow(recognizer, writer: writer, token: id, offset: 0)
         try Task.checkCancellation()
         guard token == id else { throw CancellationError() }
+        #if !os(iOS)
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: driver.engine, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.token == id, !self.draining else { return }
                 self.interrupted("音频设备发生变化，请检查麦克风后继续。")
             }
         }
+        #endif
         try await driver.start { buffer in
             writer.receive(buffer)
         }

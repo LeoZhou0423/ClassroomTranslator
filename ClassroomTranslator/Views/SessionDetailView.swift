@@ -60,12 +60,16 @@ struct SessionDetailView: View {
             if record.damaged {
                 Text("旧记录无法解码，已保留原始数据。").foregroundStyle(.red)
                 Button("另存原始数据") {
+                    #if os(iOS)
+                    ExportManager.share(record.segmentsData, name: "transcript.json")
+                    #else
                     let panel = NSSavePanel()
                     panel.nameFieldStringValue = "transcript.json"
                     if panel.runModal() == .OK, let url = panel.url {
                         do { try record.segmentsData.write(to: url, options: .atomic) }
                         catch { message = error.localizedDescription }
                     }
+                    #endif
                 }
             } else {
                 tools
@@ -142,7 +146,7 @@ struct SessionDetailView: View {
                         editing = false
                     }.disabled(revised.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }.padding().frame(width: 470)
+            }.padding().frame(maxWidth: 470)
         }
     }
 

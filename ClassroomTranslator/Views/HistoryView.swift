@@ -108,6 +108,8 @@ struct HistoryView: View {
             limit = 50
         }
         .onChange(of: trash) { _, _ in limit = 50 }
+        #if os(macOS)
         .frame(minWidth: 580, minHeight: 420)
+        #endif
     }
 }

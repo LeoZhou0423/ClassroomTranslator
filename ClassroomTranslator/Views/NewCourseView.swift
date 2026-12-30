@@ -74,7 +74,9 @@ struct NewCourseView: View {
             }
             .formStyle(.grouped)
         }
+        #if os(macOS)
         .frame(minWidth: 420, minHeight: 400)
+        #endif
     }
 
     private func createCourse() {

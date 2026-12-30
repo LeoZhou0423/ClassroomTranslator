@@ -24,6 +24,11 @@ final class AudioEngineDriver: @unchecked Sendable {
                         self._engine.inputNode.removeTap(onBus: 0)
                         self._tapInstalled = false
                     }
+                    #if os(iOS)
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
+                    try session.setActive(true)
+                    #endif
                     let nativeFormat = self._engine.inputNode.outputFormat(forBus: 0)
                     guard nativeFormat.sampleRate > 0, nativeFormat.channelCount > 0 else {
                         throw AudioEngineError.formatUnavailable
@@ -40,6 +45,9 @@ final class AudioEngineDriver: @unchecked Sendable {
                         self._engine.inputNode.removeTap(onBus: 0)
                         self._tapInstalled = false
                     }
+                    #if os(iOS)
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    #endif
                     cont.resume(throwing: error)
                 }
             }
@@ -54,6 +62,9 @@ final class AudioEngineDriver: @unchecked Sendable {
                 self._engine.inputNode.removeTap(onBus: 0)
                 self._tapInstalled = false
             }
+            #if os(iOS)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
         }
     }
 

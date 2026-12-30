@@ -158,7 +158,12 @@ struct SettingsView: View {
                     }
                     Toggle("背景模糊", isOn: $overlayBlur)
                     Toggle("锁定位置", isOn: $locked)
+                    #if os(iOS)
+                    Toggle("触控穿透", isOn: $clickThrough)
+                    Text("字幕可在应用内拖动。使用 iPad 多任务窗口可与课件并排显示。")
+                    #else
                     Toggle("鼠标穿透", isOn: $clickThrough)
+                    #endif
                 }
                 Section("Translation") {
                     if #unavailable(macOS 15) { Text("本系统仅支持原文转写。系统翻译需要 macOS 15 或更高版本。") }
@@ -186,6 +191,9 @@ struct SettingsView: View {
                         .buttonStyle(.bordered)
                         .disabled(manager.modelReady == true)
                         
+                        #if os(iOS)
+                        if !manager.hasSession { Text("请在系统翻译 App 中下载所需语言。") }
+                        #else
                         if !manager.hasSession {
                             Button("Download Language Packs in System Settings…") {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.localization") {
@@ -195,6 +203,7 @@ struct SettingsView: View {
                             .buttonStyle(.link)
                         }
                         
+                        #endif
                         if !modelStatusMessage.isEmpty {
                             Text(modelStatusMessage)
                                 .font(.caption)
@@ -232,7 +241,9 @@ struct SettingsView: View {
             }
             .formStyle(.grouped)
         }
+        #if os(macOS)
         .frame(minWidth: 450, minHeight: 550)
+        #endif
         .task(id: translationManager?.hasSession) {
             await translationManager?.refreshModelStatus()
         }

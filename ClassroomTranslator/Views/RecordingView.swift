@@ -88,7 +88,34 @@ struct RecordingView: View {
             Divider()
             controls
         }
+        #if os(iOS)
+        .overlay { if session.visible { PadFloatingCaptions(session: session) } }
+        .interactiveDismissDisabled(session.record != nil)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+            if let reason = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               reason == AVAudioSession.InterruptionType.began.rawValue {
+                mic.stop()
+                Task { await session.pause(interruption: "录音被系统中断，请确认后继续。") }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            if let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+               reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                mic.stop()
+                Task { await session.pause(interruption: "音频设备已断开，请检查后继续。") }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            mic.stop()
+            let background = UIApplication.shared.beginBackgroundTask(withName: "Finish classroom audio")
+            Task { @MainActor in
+                await session.pause(interruption: "应用进入后台，录音已暂停。")
+                if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+            }
+        }
+        #else
         .frame(minWidth: 640, minHeight: 400)
+        #endif
         .navigationBarBackButtonHidden(true)
         .modifier(TranslationSessionCompat(manager: session.translation,
                                            sourceLanguage: session.record == nil ? locale : session.locale,
@@ -148,7 +175,13 @@ struct RecordingView: View {
                     Color.clear.frame(height: 1).id("tail")
                 }.padding()
             }
+            #if os(iOS)
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting || phase == .tracking { following = false }
+            }
+            #else
             .background(ScrollIntent { following = false })
+            #endif
             .onChange(of: session.rows.count) { old, count in
                 if following && !frozen { proxy.scrollTo("tail", anchor: .bottom) }
                 else { unseen += max(0, count - old) }
@@ -221,6 +254,7 @@ struct RecordingView: View {
     }
 }
 
+#if os(macOS)
 private struct ScrollIntent: NSViewRepresentable {
     let moved: () -> Void
     final class MonitorView: NSView {
@@ -239,3 +273,4 @@ private struct ScrollIntent: NSViewRepresentable {
     }
     func updateNSView(_ nsView: MonitorView, context: Context) {}
 }
+#endif

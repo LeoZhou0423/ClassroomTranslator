@@ -2,6 +2,10 @@ import SwiftUI
 
 struct HomeView: View {
     @Environment(HistoryStore.self) private var historyStore
+    #if os(iOS)
+    @State private var settings = false
+    @State private var translation = TranslationManager()
+    #endif
     @State private var showNewCourse = false
     @State private var quick = false
     @State private var history = false
@@ -47,10 +51,21 @@ struct HomeView: View {
             }
             .navigationTitle("My Courses")
             .toolbar {
+                #if os(iOS)
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { settings = true } label: { Label("设置", systemImage: "gear") }
+                }
+                #endif
                 ToolbarItem(placement: .primaryAction) {
                     Button { showNewCourse = true } label: { Image(systemName: "plus") }
                 }
             }
+            #if os(iOS)
+            .sheet(isPresented: $settings) {
+                SettingsView(translationManager: translation)
+                    .modifier(TranslationSessionCompat(manager: translation))
+            }
+            #endif
             .sheet(isPresented: $history) { HistoryView() }
             .sheet(isPresented: $showNewCourse) {
                 NewCourseView(onCreate: { course in

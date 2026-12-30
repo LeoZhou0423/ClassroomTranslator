@@ -35,7 +35,9 @@ final class RecordingSession {
     private var store: HistoryStore?
     private var clock: Task<Void, Never>?
     private var positions: [UUID: Int] = [:]
+    #if os(macOS)
     var overlay: SubtitleWindowController?
+    #endif
     var visible = false
     var elapsed: TimeInterval { baseline + state.elapsed() }
 
@@ -47,7 +49,9 @@ final class RecordingSession {
             initialMetadata = existing.map { ($0.unfinished, $0.sourceLocale, $0.targetLocale, $0.audioEnabled) }
             guard let session = store.begin(course: course, continuing: existing) else { return }
             record = session
+            #if os(macOS)
             RecordingTerminationDelegate.current = self
+            #endif
             rows = session.segments
             initialCount = rows.count
             for (i, row) in rows.enumerated() { positions[row.id] = i }
@@ -155,7 +159,7 @@ final class RecordingSession {
     }
 
     func closeWindow() async {
-        overlay?.hideWindow()
+        hideOverlay()
         while closing {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
         }
@@ -195,7 +199,7 @@ final class RecordingSession {
             }
             queue?.cancelAll()
             pending.removeAll()
-            overlay?.hideWindow()
+            hideOverlay()
             visible = false
             self.record = nil
             state.end()
@@ -216,7 +220,7 @@ final class RecordingSession {
             return false
         }
         state.end()
-        overlay?.hideWindow()
+        hideOverlay()
         visible = false
         self.record = nil
         return true
@@ -256,15 +260,28 @@ final class RecordingSession {
         store?.update(rows[i], in: record)
     }
 
+    private func hideOverlay() {
+        #if os(macOS)
+        overlay?.hideWindow()
+        #endif
+        visible = false
+    }
+
     func refreshOverlay() {
+        #if os(macOS)
         guard visible else { return }
         overlay?.render(rows: rows, preview: draft)
+        #endif
     }
 
     func toggleOverlay() {
+        #if os(iOS)
+        visible.toggle()
+        #else
         if overlay == nil { overlay = SubtitleWindowController() }
         visible = overlay?.window?.isVisible != true
         if visible { refreshOverlay(); overlay?.showWindow() }
         else { overlay?.hideWindow() }
+        #endif
     }
 }

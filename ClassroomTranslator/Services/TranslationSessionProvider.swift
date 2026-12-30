@@ -6,7 +6,7 @@ import Translation
 /// TranslationManager。TranslationSession 没有公开初始化器，这是唯一合法来源。
 /// 会话交付不稳定（尤其临时签名包），提供 invalidate() 强制重新下发：
 /// 点“下载模型”时发现会话缺失就失效重来，而不是直接让用户去系统设置。
-@available(macOS 15, *)
+@available(macOS 15, iOS 18, *)
 struct TranslationSessionHost<Content: View>: View {
     let manager: TranslationManager
     let sourceLanguage: String?
@@ -97,7 +97,7 @@ struct TranslationSessionHost<Content: View>: View {
     /// fall back to the traditional translator without changing the source text.
     static func makeConfiguration(source: Locale.Language, target: Locale.Language) -> TranslationSession.Configuration {
         #if compiler(>=6.3)
-        if #available(macOS 26.4, *) {
+        if #available(macOS 26.4, iOS 26.4, *) {
             return TranslationSession.Configuration(source: source, target: target, preferredStrategy: .highFidelity)
         }
         #endif
@@ -126,7 +126,7 @@ struct TranslationSessionCompat: ViewModifier {
     func body(content: Content) -> some View {
         Group {
             #if canImport(Translation)
-            if #available(macOS 15, *) {
+            if #available(macOS 15, iOS 18, *) {
                 TranslationSessionHost(manager: manager, sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, content: content)
             } else {
                 content
